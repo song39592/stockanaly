@@ -1,7 +1,7 @@
 # JWZZ 策略族回测结论（2026-11-16，生产口径）
 
 > 本文只放**结论与数字**；方法论与纪律在 `docs/backtest-credibility.md`
-> （规则区指针：`.codebuddy/rules/backtest-credibility.md`）。
+> （规则区指针：`.codebuddy/rules/data-analysis.md`，回测可信度与数据解析的唯一规则源）。
 > 两者分工：**纪律在那一份，结论在这一份** —— 改口径、改结论只动本文，
 > 不去动纪律文档里的历史佐例。
 >

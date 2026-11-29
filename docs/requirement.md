@@ -84,7 +84,8 @@
   每只固定 `M`（默认 1/20），**跌出前 N 不卖**；只在 JWZZ 收盘下穿 95‰
   或当日最低价下破 HTOP（筹码密集上沿）时清仓；HTOP 与回测同复权口径、
   按收盘价成交——实盘可用条件单在 HTOP 价位挂单）、
-  `kl_pool_jwzz`（KL 入池 + JWZZ 买卖）、`scr90`、`macd`、`rps_score` 等；
+  `kl_pool_jwzz`（KL 入池 + JWZZ 买卖）、`scr90`、`macd`、`rps_score`、
+  `rps_three_red`（RPS50/120/250 三线全部≥阈值买入、任一跌破三线卖出；固定单股仓位）等；
   策略口径与参数见 `backend_fastapi/strategies/ARCHITECTURE.md`。
   **大盘状态用的指数序列**已落盘到**独立库** `bars/indices.db`（表 `index_bars`，
   code 带市场前缀，如 `sh000001`）：指数**不是股票**，不进回测池、不与个股撞主键；

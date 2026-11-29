@@ -1,6 +1,7 @@
 # 回测可信度：怎么判断一个策略结果能不能信（展开版）
 
-> 规则区只留纪律：`.codebuddy/rules/backtest-credibility.md`。本文是展开与佐例。
+> 规则区只留纪律：`.codebuddy/rules/data-analysis.md`（回测可信度与数据解析的**唯一规则源**，
+> 第一部分「跑实验」+ 第二部分「读报告」）。本文是展开与佐例。
 >
 > 全部佐例来自 **2026-11-16 一次真实排查**（JWZZ 策略族：`jwzz_cross` / `jwzz_cross_all` /
 > `jwzz_hold`）。那次的起点是一个很朴素的问题：「同一个策略、同一个区间、跑了 5 次，
