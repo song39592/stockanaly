@@ -884,13 +884,25 @@ panel.bar    # C×T 当日是否有行情（停牌为 False → 不能占掉一�
   不同日期上，会错档甚至凭空消失。
 - **取不到价不许静默丢票**：进 `data_errors`，并对卖出档退回基线里的成本价。
 
-返回体新增字段（前端 `launcher/StrategyPage.cs` 已消费）：
+返回体字段（前端 `launcher/StrategyPage.cs` 已消费）：
 
 ```text
 baseline: { source: "previous_recommend" | "signal_diff",
             execution_date: "YYYY-MM-DD",   # 基线是上一次推荐的执行日
             held_count: int }
+
+buy / sell / hold  = 三档（变化视图）
+today_holdings     = 执行前持仓全量（hold + sell）：
+                     code/name/price/weight/amount/cost_price/buy_date/pnl/pnl_pct
+                     weight 是**当前**权重（卖出票也保留原仓位），不是替换后的目标权重
+tomorrow_holdings  = 执行后目标组合全量（hold + buy）：
+                     code/name/price/weight/amount/cost_price/buy_date/action
+                     action ∈ 建仓/加仓/减仓/持股
 ```
+
+⚠️ 两张完整持仓表与三档共用同一轮取价、同一份基线与 `stats.cap_weight` 截断，
+不是前端拿 buy/sell/hold 自己拼 —— 前端拼不出「当前权重」，
+会把执行前 / 执行后两个口径混成一个。
 
 ## 已知待办（P2/P3）
 

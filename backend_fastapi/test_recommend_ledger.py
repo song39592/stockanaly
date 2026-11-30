@@ -18,7 +18,8 @@
   3. 有基线：上次已持股、本次仍持有 → **不再**被当成「今天新建仓」；
   4. 无基线（首次运行）→ 退回「信号相邻两日差分」，与旧版行为一致；
   5. 停牌票（信号日没有 K 线）按「仍持有」处理，不因最后一行落在哪天而错档；
-  6. 同一天重跑（有基线）→ 结果一致（幂等）。
+  6. 同一天重跑（有基线）→ 结果一致（幂等）；
+  7. 当天 / 明天持仓表 = 三档的并集，当天表保留当前权重（不是替换后的目标权重）。
 """
 from __future__ import annotations
 
@@ -138,6 +139,30 @@ class TestRecommendLedger(unittest.TestCase):
         self.assertEqual(out["baseline"]["source"], "signal_diff")
         # 建仓日 = **执行日**（用户实际下单那天），不是信号日
         self.assertEqual(_codes(out["buy"])["AAA"]["buy_date"], "2026-11-13")
+        # 两张完整持仓表：当天 = 执行前（信号差分），明天 = 执行后目标组合
+        self.assertEqual(set(_codes(out["today_holdings"])), {"BBB", "CCC", "DDD"})
+        self.assertEqual(set(_codes(out["tomorrow_holdings"])),
+                         {"AAA", "BBB", "CCC", "DDD"})
+
+    def test_full_holdings_tables_are_union_of_three_buckets(self):
+        """当天 / 明天持仓表 = 三档的合并视图，本轮计算内直接生成，不额外取数。"""
+        first = _run(SIG1, "2026-11-12", "2026-11-13")
+        second = _run(SIG2, "2026-11-13", "2026-11-16", baseline=first)
+
+        for out in (first, second):
+            self.assertEqual(
+                set(_codes(out["today_holdings"])),
+                set(_codes(out["hold"])) | set(_codes(out["sell"])),
+            )
+            self.assertEqual(
+                set(_codes(out["tomorrow_holdings"])),
+                set(_codes(out["hold"])) | set(_codes(out["buy"])),
+            )
+        # 有基线时：AAA 本次要卖，但仍应出现在「当天持仓」，不能出现在「明天持仓」
+        self.assertIn("AAA", _codes(second["today_holdings"]))
+        self.assertNotIn("AAA", _codes(second["tomorrow_holdings"]))
+        # 当天表给的是**当前**权重，不是被替换后的目标权重
+        self.assertEqual(_codes(second["today_holdings"])["AAA"]["weight"], 0.5)
 
     def test_baseline_keeps_previous_buy_from_vanishing(self):
         """有基线：上次买入、本次不在目标组合里 → 落进卖出，**不消失**。"""

@@ -164,6 +164,16 @@ POST /api/strategies/backtest      → 回测结果（含 metrics / per_stock / 
                                         undecidable_passed = 价格缺失而放行的次数。
                                         逐条明细在 scope.feasibility.build_failures，
                                         reason = price_above_max。
+POST /api/strategies/recommend          → 启动「单日策略」异步任务（目标执行日 → 信号日
+                                        由后端反推；date-context 给默认执行日 / 数据状态）
+GET  /api/strategies/recommend/result   → 三档 buy/sell/hold + 两张完整持仓表：
+                                        today_holdings    = 执行前持仓（= hold + sell），
+                                                          weight 是**当前**权重，卖出的票也在；
+                                        tomorrow_holdings = 执行后目标组合（= hold + buy），
+                                                          weight/amount 是目标值，带 action
+                                                          （建仓/加仓/减仓/持股）。
+                                        两表与三档共用同一轮取价和基线计算，不额外取数；
+                                        baseline 字段说明三档基线来源与执行日。
 ```
 
 测试：

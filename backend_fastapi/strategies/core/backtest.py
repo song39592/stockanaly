@@ -720,12 +720,16 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
                   signal_date: str | None = None,
                   position_cap: float | None = None,
                   baseline: dict | None = None) -> dict:
-    """当前策略推荐：按**最新一日**的目标仓位给出买入 / 卖出 / 持股三档。
+    """当前策略推荐：按**最新一日**的目标仓位给出买入 / 卖出 / 持股三档，
+    并额外下发「执行前 / 执行后」两张完整持仓表。
 
     与回测共用同一套信号与 T+1 口径，只是不统计历史净值，只回答「今天怎么做」：
       buy   上次建议没持有、本次建仓；
       sell  上次建议持有、本次不在目标组合里了；
       hold  上次建议持有、本次仍在持仓（含加仓 / 减仓），附建仓成本价与浮盈亏金额。
+      today_holdings    执行前持仓全量（= hold + sell，含被清掉那几只的当前权重）；
+      tomorrow_holdings 执行后目标组合全量（= hold + buy，含建仓/加仓/减仓/持股）。
+    两张表与三档共用同一轮取价和基线计算，不额外取数。
 
     未指定区间时自动回看最近 `lookback` 个交易日——MACD 这类长周期策略
     只看最近几天是算不出有效信号的。
@@ -907,6 +911,10 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
     buy: list[dict] = []
     sell: list[dict] = []
     hold: list[dict] = []
+    # 完整持仓列表（用户要的「当天 / 明天」两张表）——与三档共用同一轮取价与计算，
+    # 不额外取数。today = 执行前持仓（基线 / 信号差分），tomorrow = 执行后目标组合。
+    today_holdings: list[dict] = []
+    tomorrow_holdings: list[dict] = []
     for code in need:
         w = positions.get(code)
         hfq = hfq_bars.get(code)
@@ -918,6 +926,9 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
         cur = stats.cap_weight(target.get(code, 0.0), position_cap)
         prev = stats.cap_weight(prev_w.get(code, 0.0), position_cap)
         b = base_hold.get(code) if use_ledger else None
+        # 加仓 / 减仓跟**基线**比（有基线 = 用户实际那笔；无基线 = 策略上一日）；
+        # 三档与两张完整持仓表共用这一份，避免「同一只票两个权重」。
+        w_base = float((b or {}).get("weight") or prev or 0.0)
         nm = names.get(code) or None
 
         # 现价：执行日收盘（该日还没收盘/停牌 → 退到最后一个有效交易日）
@@ -937,26 +948,38 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
             px = float(b["cost_price"])
             px_date = ""
 
-        if cur > 0.0 and code in held:                          # 继续持仓（可能加/减仓）
+        # 执行前持仓的建仓日 / 成本价 / 浮盈亏：有基线沿用账本，无基线按信号回溯。
+        # 即使本次要清仓也要算 —— 「当天持仓表」里这只票仍应带着原始成本出现。
+        if code in held and w_base > 0.0:
             if b and b.get("buy_date"):
-                # 基线有 → 沿用用户那一笔的建仓日与成本价（跨运行稳定）
-                buy_date = str(b["buy_date"])[:10]
-                cost = float(b.get("cost_price") or px)
+                base_buy_date = str(b["buy_date"])[:10]
+                base_cost = float(b.get("cost_price") or px)
             else:
-                # 无基线 → 按信号序列回溯本次持仓的建仓日（**执行日**口径）
-                buy_date, cost = _streak_entry(w, sig_day, raw, hfq, days_axis)
-                cost = float(cost if cost is not None else px)
-            _, hfq_buy = _close_at(hfq, buy_date)
+                base_buy_date, base_cost = _streak_entry(w, sig_day, raw, hfq, days_axis)
+                base_cost = float(base_cost if base_cost is not None else px)
+            _, hfq_buy = _close_at(hfq, base_buy_date)
             _, hfq_now = _close_at(hfq, px_date or sig_day)
-            pnl_pct = (hfq_now / hfq_buy - 1.0) if (hfq_buy and hfq_now) else 0.0
+            base_pnl_pct = (hfq_now / hfq_buy - 1.0) if (hfq_buy and hfq_now) else 0.0
+            today_holdings.append({
+                "code": code, "name": nm,
+                "price": round(px, 2), "weight": round(w_base, 4),
+                "amount": round(target_capital * w_base, 2),
+                "cost_price": round(base_cost, 2), "buy_date": base_buy_date,
+                "pnl": round(target_capital * w_base * base_pnl_pct, 2),
+                "pnl_pct": round(base_pnl_pct, 4),
+            })
+        else:
+            base_buy_date = str((b or {}).get("buy_date") or "")[:10]
+            base_cost = float((b or {}).get("cost_price") or px)
+            base_pnl_pct = 0.0
+
+        if cur > 0.0 and code in held:                          # 继续持仓（可能加/减仓）
             amount = target_capital * cur
-            # 加仓 / 减仓：跟**基线**的权重比（有基线 = 用户实际那笔；无基线 = 策略上一日）
-            w_base = float((b or {}).get("weight") or prev or 0.0)
             hold.append({
                 "code": code, "name": nm, "weight": round(cur, 4), "price": round(px, 2),
-                "cost_price": round(cost, 2), "buy_date": buy_date,
-                "amount": round(amount, 2), "pnl": round(amount * pnl_pct, 2),
-                "pnl_pct": round(pnl_pct, 4),
+                "cost_price": round(base_cost, 2), "buy_date": base_buy_date,
+                "amount": round(amount, 2), "pnl": round(amount * base_pnl_pct, 2),
+                "pnl_pct": round(base_pnl_pct, 4),
                 "action": ("加仓" if cur > w_base + 1e-9
                            else ("减仓" if cur < w_base - 1e-9 else "持股")),
             })
@@ -969,17 +992,36 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
                         "buy_date": str(execution_date or "")[:10] or sig_day,
                         "cost_price": round(px, 2)})
         elif code in held:                                       # 清仓（在持仓里、已不在目标组合）
-            w_prev = float((b or {}).get("weight") or prev or 0.0)
-            if w_prev <= 0.0:
+            if w_base <= 0.0:
                 continue
-            sell.append({"code": code, "name": nm, "weight": round(w_prev, 4),
-                         "price": round(px, 2), "amount": round(target_capital * w_prev, 2),
-                         "buy_date": str((b or {}).get("buy_date") or "")[:10],
-                         "cost_price": round(float((b or {}).get("cost_price") or px), 2)})
+            sell.append({"code": code, "name": nm, "weight": round(w_base, 4),
+                         "price": round(px, 2), "amount": round(target_capital * w_base, 2),
+                         "buy_date": base_buy_date,
+                         "cost_price": round(base_cost, 2)})
+
+        # 执行后目标组合：hold + buy 的合并视图，前端「明天持仓」表直接用它。
+        if cur > 0.0:
+            if code in held:
+                t_action = ("加仓" if cur > w_base + 1e-9
+                            else ("减仓" if cur < w_base - 1e-9 else "持股"))
+                t_buy_date = base_buy_date
+                t_cost = base_cost
+            else:
+                t_action = "建仓"
+                t_buy_date = str(execution_date or "")[:10] or sig_day
+                t_cost = px
+            tomorrow_holdings.append({
+                "code": code, "name": nm, "price": round(px, 2),
+                "weight": round(cur, 4), "amount": round(target_capital * cur, 2),
+                "cost_price": round(float(t_cost), 2), "buy_date": t_buy_date,
+                "action": t_action,
+            })
 
     buy.sort(key=lambda x: -x["weight"])
     sell.sort(key=lambda x: -x["weight"])
     hold.sort(key=lambda x: -x["pnl"])
+    today_holdings.sort(key=lambda x: -x["weight"])
+    tomorrow_holdings.sort(key=lambda x: -x["weight"])
 
     # 信号日 = 统一轴上的最后一天（原来按「各标的最后一根 K 线」取最大值，
     # 两者等价，但统一轴的口径已经在这里算好了，直接用）。
@@ -1011,6 +1053,11 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
         "buy": buy,
         "sell": sell,
         "hold": hold,
+        # 完整持仓视图（三档的合并口径，不重新取数）：
+        #   today_holdings    = 执行前持仓（有基线 = 上次建议的 hold+buy；无基线 = 信号差分）
+        #   tomorrow_holdings = 执行后目标组合（= hold+buy 的合并，含建仓/加仓/减仓/持股）
+        "today_holdings": today_holdings,
+        "tomorrow_holdings": tomorrow_holdings,
         "summary": {
             "buy_count": len(buy),
             "sell_count": len(sell),

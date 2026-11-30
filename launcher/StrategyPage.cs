@@ -111,11 +111,13 @@ namespace StockPool
         private FlowLayoutPanel _stRecentCards;
         private StockGrid _stRecentGrid;
 
-        // ⑤ 单日策略（买入 / 卖出 / 持股）
+        // ⑤ 单日策略（买入 / 卖出 / 持股 + 执行前 / 执行后两张全量持仓视图）
         private Label _stRecoStatus;
         private FlowLayoutPanel _stRecoCards;
         private StockGrid _stBuyGrid, _stSellGrid, _stHoldGrid;
+        private StockGrid _stTodayHoldGrid, _stTomorrowHoldGrid;
         private GroupBox _stBuyGroup, _stSellGroup;   // 标题含「执行日」，渲染时改写
+        private GroupBox _stTodayHoldGroup, _stTomorrowHoldGroup;
         // 目标执行日（日期控件，可任选一天）：收盘前默认「今天」（信号=上一交易日），
         // 收盘后默认「下一交易日」（信号=今天）。默认日期与「选了哪天→信号日是哪天、
         // 数据齐不齐」都由后端 /date-context 下发，前端不自己猜交易日 / 收盘时点。
@@ -1038,6 +1040,8 @@ private void StRefreshCurStrategy()
         // ---------------- ⑤ 单日策略 ----------------
         // 按「目标执行日」前一交易日的收盘信号给出三档建议：
         // 买入（执行日建仓）/ 卖出（执行日清仓）/ 持股（继续持有，含建仓成本与浮盈亏）。
+        // 另加两张完整持仓视图：执行前持仓 / 执行后目标组合（标题显示具体日期）——
+        // 后端在同一轮计算里产出，前端只做展示，不自己拼 buy/sell/hold。
         private void StBuildReco(TableLayoutPanel stack)
         {
             // 第 23 项：标题行直接写出策略名。这一页的按钮是「生成当前推荐」，
@@ -1077,7 +1081,7 @@ private void StRefreshCurStrategy()
             _stRecoCards = StCardRow(1400);
             AddRow(stack, _stRecoCards);
 
-            // ---- 三张表保持纵向堆叠（用户要求「其他不需要动」）----
+            // ---- 五张表保持纵向堆叠（三档口径不动，只追加两张完整持仓表）----
             TableLayoutPanel b1;
             var g1 = Group("买入（执行日建仓）", out b1);
             _stBuyGroup = g1;
@@ -1122,6 +1126,41 @@ private void StRefreshCurStrategy()
             _stHoldGrid.SetSortable(true);       // 第 20 项：可按浮盈亏/仓位排序
             AddRow(b3, _stHoldGrid);
             AddRow(stack, g3);
+
+            TableLayoutPanel b4;
+            var g4 = Group("执行前持仓", out b4);
+            _stTodayHoldGroup = g4;
+            _stTodayHoldGrid = NewGrid(new List<GridColumn> {
+                new GridColumn("代码", "code") { IsCode = true, Jump = true },
+                NameColumn(),
+                new GridColumn("成本价", "cost_price", true),
+                new GridColumn("现价", "price", true),
+                new GridColumn("建仓日", "buy_date"),
+                new GridColumn("当前仓位", "weight", true),
+                new GridColumn("浮盈亏", "pnl", true),
+            });
+            StPlaceGrid(_stTodayHoldGrid);
+            _stTodayHoldGrid.SetSortable(true);
+            AddRow(b4, _stTodayHoldGrid);
+            AddRow(stack, g4);
+
+            TableLayoutPanel b5;
+            var g5 = Group("执行后目标持仓", out b5);
+            _stTomorrowHoldGroup = g5;
+            _stTomorrowHoldGrid = NewGrid(new List<GridColumn> {
+                new GridColumn("代码", "code") { IsCode = true, Jump = true },
+                NameColumn(),
+                new GridColumn("状态", "action"),
+                new GridColumn("成本价", "cost_price", true),
+                new GridColumn("现价", "price", true),
+                new GridColumn("建仓日", "buy_date"),
+                new GridColumn("目标仓位", "weight", true),
+                new GridColumn("目标金额", "amount", true),
+            });
+            StPlaceGrid(_stTomorrowHoldGrid);
+            _stTomorrowHoldGrid.SetSortable(true);
+            AddRow(b5, _stTomorrowHoldGrid);
+            AddRow(stack, g5);
 
             StLoadRecoDates();                  // 首次构建即填充下拉（StOnEnter 会再刷新一次）
         }
@@ -1434,28 +1473,33 @@ private void StRefreshCurStrategy()
             StFillRecoGrid(_stBuyGrid, j["buy"], false);
             StFillRecoGrid(_stSellGrid, j["sell"], false);
             StFillRecoGrid(_stHoldGrid, j["hold"], true);
+            // 两张完整持仓表直接用后端字段；拿不到时清空（兼容旧结果体，不自己拼三档）。
+            StFillHoldListGrid(_stTodayHoldGrid, J.Get(j, "today_holdings"), false);
+            StFillHoldListGrid(_stTomorrowHoldGrid, J.Get(j, "tomorrow_holdings"), true);
 
             // 信号日 = 推荐所基于的收盘行情日；执行日 = 用户选中的目标交易日。
             // 两个都由后端按 target_date 反推后回显，前端不自己猜，避免口径不一致。
             string sigDate = J.StrOr(J.Get(j, "signal_date"), J.StrOr(J.Get(j, "date"), ""));
             string execDate = J.StrOr(J.Get(j, "execution_date"), sigDate);
-            if (_stBuyGroup != null) _stBuyGroup.Text = "买入（" + execDate + " 建仓）";
-            if (_stSellGroup != null) _stSellGroup.Text = "卖出（" + execDate + " 清仓）";
-            _stRecoResultExecDate = execDate;   // 记下这次结果的执行日，供「结果是否过期」比对
-            // 持仓基线：previous_recommend = 三档以上一次建议为基线（账本口径，
-            // 「昨天买入的今天一定在持股或卖出里」）；signal_diff = 没有上一次建议，
-            // 退回「策略信号相邻两日差分」。要显示出来 —— 否则用户看不懂
-            // 「为什么这只票今天进了卖出」。
+            // 持仓表标题只用具体日期：执行前那张取基线执行日（无基线则取信号日），
+            // 执行后那张取本次执行日 —— 不再写「当天 / 明天」这类相对词。
+            string holdFromDate = sigDate;
             string baseTxt = "";
             var bl = J.Get(j, "baseline") as Dictionary<string, object>;
             if (bl != null)
             {
                 string bsrc = J.StrOr(J.Get(bl, "source"), "");
                 string bdate = J.StrOr(J.Get(bl, "execution_date"), "");
+                if (bsrc == "previous_recommend" && bdate.Length > 0) holdFromDate = bdate;
                 baseTxt = bsrc == "previous_recommend"
                     ? " · 持仓基线：" + bdate + " 的建议"
                     : " · 持仓基线：策略信号差分（无上一次建议）";
             }
+            if (_stBuyGroup != null) _stBuyGroup.Text = "买入（" + execDate + " 建仓）";
+            if (_stSellGroup != null) _stSellGroup.Text = "卖出（" + execDate + " 清仓）";
+            if (_stTodayHoldGroup != null) _stTodayHoldGroup.Text = holdFromDate + " 持仓（" + execDate + " 执行前）";
+            if (_stTomorrowHoldGroup != null) _stTomorrowHoldGroup.Text = execDate + " 持仓（执行后目标）";
+            _stRecoResultExecDate = execDate;   // 记下这次结果的执行日，供「结果是否过期」比对
             _stRecoStatus.Text = "策略：" + StCurStrategyName() + " · 信号日 " + sigDate
                     + " · 执行日 " + execDate
                     + " · 目标资金 " + J.Money(StM(j as Dictionary<string, object>, "target_capital"))
@@ -1502,6 +1546,46 @@ private void StRefreshCurStrategy()
                     {
                         ri = grid.Rows.Add(J.StrOr(d["code"], ""), StName(d), J.FmtNum(d["price"]),
                             J.Pct100Plain(J.Num(d["weight"])));
+                    }
+                }
+                grid.ResumeLayout();
+            }
+            grid.Fit();
+        }
+
+        /// <summary>填充「当天持仓 / 明天持仓」两张完整持仓表。</summary>
+        private void StFillHoldListGrid(StockGrid grid, object list, bool tomorrow)
+        {
+            grid.Rows.Clear();
+            var arr = list as System.Collections.IList;
+            if (arr != null)
+            {
+                grid.SuspendLayout();
+                foreach (var it in arr)
+                {
+                    var d = it as Dictionary<string, object>;
+                    if (d == null) continue;
+                    int ri;
+                    if (tomorrow)
+                    {
+                        ri = grid.Rows.Add(
+                            J.StrOr(J.Get(d, "code"), ""), StName(d), J.StrOr(J.Get(d, "action"), ""),
+                            J.FmtNum(J.Get(d, "cost_price")), J.FmtNum(J.Get(d, "price")),
+                            J.StrOr(J.Get(d, "buy_date"), ""),
+                            J.Pct100Plain(J.Num(J.Get(d, "weight"))),
+                            J.Money(J.Num(J.Get(d, "amount"))));
+                        grid.Rows[ri].Cells[6].Style.ForeColor = _cSub;
+                    }
+                    else
+                    {
+                        double pnl = J.Num(J.Get(d, "pnl"));
+                        ri = grid.Rows.Add(
+                            J.StrOr(J.Get(d, "code"), ""), StName(d),
+                            J.FmtNum(J.Get(d, "cost_price")), J.FmtNum(J.Get(d, "price")),
+                            J.StrOr(J.Get(d, "buy_date"), ""),
+                            J.Pct100Plain(J.Num(J.Get(d, "weight"))), J.Money(pnl));
+                        grid.Rows[ri].Cells[5].Style.ForeColor = _cSub;
+                        grid.Rows[ri].Cells[6].Style.ForeColor = pnl >= 0 ? C.UpErr : C.DownSoft;
                     }
                 }
                 grid.ResumeLayout();
