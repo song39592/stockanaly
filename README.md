@@ -210,7 +210,6 @@ C:\Users\Admin\Desktop\stockanaly-main\agent_dsh\.env         →  DEEPSEEK_API_
 - [docs/requirement.md](docs/requirement.md) — 功能范围现状
 - [docs/database.md](docs/database.md) — **数据库表结构权威**
 - [docs/engineering-standards.md](docs/engineering-standards.md) — 全局技术规范展开版与本项目佐例
-- [docs/launcher-ux.md](docs/launcher-ux.md) — 启动器交互反馈（Boot 遮罩 / 失败弹窗 / 重试）
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) — 版本号 / 备份策略
 - [docs/changelog.md](docs/changelog.md) — 版本变更日志（历史流水）
 - [backend_fastapi/README.md](backend_fastapi/README.md) — 后端接口与运维手册

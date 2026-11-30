@@ -79,7 +79,7 @@ foreach ($file in $files) {
 if ($violations.Count -gt 0) {
     Write-Output ("FAIL: {0} 处违反启动器约定：" -f $violations.Count)
     foreach ($v in $violations) { Write-Output ("  - " + $v) }
-    Write-Output '详见 .codebuddy/rules/launcher-ux.md「控件文本不是数据通道」。'
+    Write-Output '详见 .codebuddy/rules/frontend-conventions.md「控件文本不是数据通道」。'
     exit 1
 }
 
