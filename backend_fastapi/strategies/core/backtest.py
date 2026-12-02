@@ -10,9 +10,10 @@
        策略/统计后续复用，零额外 I/O），取数失败的标的记入 data_errors；
     4. 构造 StrategyContext 交给 base.run —— 策略内部自行拉取所需字段；
     5. 经 base.signals_to_positions 把扁平信号（含 code）转成「目标仓位序列」；
-    6. 把收盘价交给 stats.compute 做净值与指标统计。
+    6. 把收盘价与 raw OHLCV 交给 stats.compute 做净值与指标统计
+       （信号日隔日执行：买入=执行日开盘价、卖出=执行日收盘价）。
 
-返回结构（前后端契约，metrics.schema_version = 2）：
+返回结构（前后端契约，metrics.schema_version = 3）：
   {
     "ok": True,
     "strategy": {"id","name","params","version"},
@@ -45,6 +46,8 @@
     "trades": [{"code","name","buy_date","buy_price","sell_date","sell_price",
                 "ret","pnl","cost","holding_days","open", ...}, ...],
                # 逐笔「一买一卖」明细，**内联下发**（前端表格一行一笔成交）。
+               # buy_date / sell_date 都是**执行日**；buy_price = 执行日未复权开盘价，
+               # sell_price = 执行日未复权收盘价。
                # 上限 stats.MAX_TRADES_RESPONSE 笔，按买入日期倒序取最近的；
                # trades_total = 真实总笔数，trades_truncated = 被丢掉的笔数
                #（截断必须标注，否则等于静默改数据）。
@@ -114,7 +117,7 @@ def _prepare(codes: list[str], start: str | None, end: str | None,
     （`universe.filter_available`），编排层只消费它的结论。
     以前两道关分属两个文件 → 界面显示的只数与实跑能差几只。
     """
-    bars = data.load_bars(codes, start, end, fields=["close"], adjust=adjust,
+    bars = data.load_bars(codes, start, end, fields=["close", "open"], adjust=adjust,
                           progress=progress)
     usable: dict[str, object] = {}
     errors: list[str] = []
@@ -438,7 +441,7 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                 "listing_date_fallback": scope_extra.get("listing_date_fallback"),
                 "listing_date_unknown": scope_extra.get("listing_date_unknown"),
             },
-            "equity_model": "weight_strict_fill",
+            "equity_model": stats.EXECUTION_MODEL,
             "per_stock_truncated": trunc_info,
             "feasibility": feas,
             "position_cap": position_cap,   # 生效的单股仓位上限（None=不限）
@@ -621,30 +624,39 @@ def _last_pos_at(index, day: str) -> int:
             return -1
 
 
-def _close_at(df, day: str) -> tuple[str | None, float | None]:
-    """取 `df` 在 `day` 当日（或之前最后一个有效交易日）的收盘价与该日期。
+def _field_at(df, day: str, field: str) -> tuple[str | None, float | None]:
+    """取 `df` 在 `day` 当日（或之前最后一个有效交易日）的指定价格列与该日期。
 
-    返回 `(日期, 收盘价)`；取不到返回 `(None, None)`。
     日期一律转成 `YYYY-MM-DD` 字符串再比较 —— 行情的 index 可能是
     DatetimeIndex（字符串比较会抛异常），也可能是字符串索引。
     """
-    if df is None or len(df) == 0:
+    if df is None or len(df) == 0 or field not in df.columns:
         return None, None
     try:
         dates = [str(d)[:10] for d in df.index]
         i = bisect.bisect_right(dates, str(day)[:10]) - 1
         if i < 0:
             return None, None
-        return dates[i], float(df["close"].iloc[i])
+        return dates[i], float(df[field].iloc[i])
     except Exception:                           # noqa: BLE001 - 取不到价按「无价」处理
         return None, None
+
+
+def _close_at(df, day: str) -> tuple[str | None, float | None]:
+    """收盘价（供卖出结算等既有调用使用）。"""
+    return _field_at(df, day, "close")
+
+
+def _open_at(df, day: str) -> tuple[str | None, float | None]:
+    """开盘价：买入成本统一取执行日开盘。"""
+    return _field_at(df, day, "open")
 
 
 def _streak_entry(w, sig_day: str, raw, hfq, axis: list[str]) -> tuple[str, float | None]:
     """无基线时的建仓日与成本价：按信号序列回溯本次持仓的起点。
 
-    返回 `(建仓日, 成本价)`；成本价取**执行日**的收盘（还没收盘就取该日之前
-    最后一个收盘），取不到再退回信号日。
+    返回 `(建仓日, 成本价)`；成本价取**执行日**的开盘（还没开盘就取该日之前
+    最后一个开盘），取不到再退回信号日。
 
     口径与旧实现一致（回溯到最后一个空仓日之后的首个持仓日），只是取价改成
     **按日期**找（原来按位置 `iloc[open_i]` 取，行情缺一天就错位）。
@@ -658,11 +670,11 @@ def _streak_entry(w, sig_day: str, raw, hfq, axis: list[str]) -> tuple[str, floa
         open_i = i
     entry_sig = str(w.index[open_i])[:10]
     buy_date = _exec_day_of(entry_sig, axis)
-    _, cost = _close_at(raw, buy_date)
+    _, cost = _open_at(raw, buy_date)
     if cost is None:
-        _, cost = _close_at(raw, entry_sig)
+        _, cost = _open_at(raw, entry_sig)
     if cost is None:
-        _, cost = _close_at(hfq, buy_date)
+        _, cost = _open_at(hfq, buy_date)
     return buy_date, cost
 
 
@@ -895,9 +907,9 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
     if execution_date and str(execution_date)[:10] > price_end:
         price_end = str(execution_date)[:10]
 
-    hfq_bars = data.load_bars(need, start, price_end, fields=["close"], adjust="hfq")
+    hfq_bars = data.load_bars(need, start, price_end, fields=["close", "open"], adjust="hfq")
     try:
-        raw_bars = data.load_bars(need, start, price_end, fields=["close"], adjust="raw")
+        raw_bars = data.load_bars(need, start, price_end, fields=["close", "open"], adjust="raw")
     except Exception:                            # noqa: BLE001 - 原始价拿不到就用复权价展示
         raw_bars = {}
     data.release_cache(need)      # 两种口径都取完即还回去，别把内存挂在 107 只上
@@ -948,6 +960,17 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
             px = float(b["cost_price"])
             px_date = ""
 
+        # 买入成本统一取执行日开盘价；卖出结算仍用上面的收盘价 px。
+        _, buy_px = _open_at(raw, px_day)
+        if buy_px is None:
+            _, buy_px = _open_at(hfq, px_day)
+        if buy_px is None:
+            _, buy_px = _open_at(raw, sig_day)
+        if buy_px is None:
+            _, buy_px = _open_at(hfq, sig_day)
+        if buy_px is None:
+            buy_px = px
+
         # 执行前持仓的建仓日 / 成本价 / 浮盈亏：有基线沿用账本，无基线按信号回溯。
         # 即使本次要清仓也要算 —— 「当天持仓表」里这只票仍应带着原始成本出现。
         if code in held and w_base > 0.0:
@@ -957,7 +980,7 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
             else:
                 base_buy_date, base_cost = _streak_entry(w, sig_day, raw, hfq, days_axis)
                 base_cost = float(base_cost if base_cost is not None else px)
-            _, hfq_buy = _close_at(hfq, base_buy_date)
+            _, hfq_buy = _open_at(hfq, base_buy_date)
             _, hfq_now = _close_at(hfq, px_date or sig_day)
             base_pnl_pct = (hfq_now / hfq_buy - 1.0) if (hfq_buy and hfq_now) else 0.0
             today_holdings.append({
@@ -985,19 +1008,24 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
             })
         elif cur > 0.0:                                          # 建仓（本次新增）
             buy.append({"code": code, "name": nm, "weight": round(cur, 4),
-                        "price": round(px, 2), "amount": round(target_capital * cur, 2),
+                        "price": round(buy_px, 2), "amount": round(target_capital * cur, 2),
                         # 建仓日 = **执行日**（用户实际下单那天），不是信号日；
-                        # 成本价 = 本次展示价 → 下一次运行原样继承 → 「昨天买入的价」
-                        # 与「今天持股的成本价」永远一致。
+                        # 成本价 = 执行日开盘价 → 下一次运行原样继承 →
+                        # 「昨天买入的开盘价」与「今天持股的成本价」永远一致。
                         "buy_date": str(execution_date or "")[:10] or sig_day,
-                        "cost_price": round(px, 2)})
+                        "cost_price": round(buy_px, 2)})
         elif code in held:                                       # 清仓（在持仓里、已不在目标组合）
             if w_base <= 0.0:
                 continue
+            amount = target_capital * w_base
             sell.append({"code": code, "name": nm, "weight": round(w_base, 4),
-                         "price": round(px, 2), "amount": round(target_capital * w_base, 2),
+                         "price": round(px, 2), "amount": round(amount, 2),
                          "buy_date": base_buy_date,
-                         "cost_price": round(base_cost, 2)})
+                         "cost_price": round(base_cost, 2),
+                         # 卖出档也要给浮盈亏：成本 = 上次买入价/基线成本，
+                         # 结算价 = 本次执行日收盘价；口径与持股档完全一致。
+                         "pnl": round(amount * base_pnl_pct, 2),
+                         "pnl_pct": round(base_pnl_pct, 4)})
 
         # 执行后目标组合：hold + buy 的合并视图，前端「明天持仓」表直接用它。
         if cur > 0.0:
@@ -1009,7 +1037,7 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
             else:
                 t_action = "建仓"
                 t_buy_date = str(execution_date or "")[:10] or sig_day
-                t_cost = px
+                t_cost = buy_px
             tomorrow_holdings.append({
                 "code": code, "name": nm, "price": round(px, 2),
                 "weight": round(cur, 4), "amount": round(target_capital * cur, 2),

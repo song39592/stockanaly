@@ -10,8 +10,8 @@
   - 建仓失败：执行日 = 信号日的**隔日**（权重 t_b 日发出、t_b+1 才生效）；
   - 清仓延后：计划清仓日 = 那个一字跌停日，实际卖出日 = 第一个能卖的日子。
   弄反了用户就找不到是哪天没成交。
-- 成交价口径：权重变化**一律按当日收盘价成交** → 清仓延后的卖出价
-  = 开板那天的收盘价（不是开盘价，也不是跌停价）。
+- 成交价口径：信号日隔日执行，**买入=执行日开盘价、卖出=执行日收盘价** →
+  清仓延后的卖出价 = 开板那天的收盘价（不是开盘价，也不是跌停价）。
 - 净值口径：买不进 → 该份额度当日是现金、不重分配、不计收益；
   卖不掉 → 继续持有，顺延到能卖那天。这两条改动时很容易被顺手改坏，必须钉住。
 """
@@ -58,7 +58,7 @@ class TestBuildFailureEvents(unittest.TestCase):
             [("2026-11-01", 10.00, 9.80, 10.20),
              ("2026-11-02", 11.00, 11.00, 11.00),
              ("2026-11-03", 11.50, 11.10, 11.60)],
-            {"2026-11-02": 0.3, "2026-11-03": 0.3})
+            {"2026-11-01": 0.3, "2026-11-02": 0.3})
         self.assertEqual(1, res["fill_blocked"]["buy_blocked"])
         self.assertEqual(1, len(res["build_failures"]))
         ev = res["build_failures"][0]
@@ -73,7 +73,7 @@ class TestBuildFailureEvents(unittest.TestCase):
             [("2026-11-01", 10.00, 9.80, 10.20),
              ("2026-11-02", 11.00, 11.00, 11.00),
              ("2026-11-03", 11.50, 11.10, 11.60)],
-            {"2026-11-02": 0.3, "2026-11-03": 0.3})
+            {"2026-11-01": 0.3, "2026-11-02": 0.3})
         # 11-02 买不进 → 当日净值不因这只票变化（与 11-01 持平）
         self.assertAlmostEqual(res["equity"][0], res["equity"][1], places=6)
         # 11-03 重新建仓成功 → 才有成交明细（买不进的那笔不在里面）
@@ -84,7 +84,7 @@ class TestBuildFailureEvents(unittest.TestCase):
         res = self._run(
             [("2026-11-01", 10.00, 9.80, 10.20),
              ("2026-11-02", 10.30, 10.00, 10.40)],
-            {"2026-11-02": 0.3})
+            {"2026-11-01": 0.3})
         self.assertEqual(0, res["fill_blocked"]["buy_blocked"])
         self.assertEqual([], res["build_failures"])
 
@@ -95,7 +95,7 @@ class TestBuildFailureEvents(unittest.TestCase):
             [("2026-11-01", 10.00, 9.80, 10.20),
              ("2026-11-02", 11.00, 11.00, 11.00),
              ("2026-11-03", 12.10, 12.10, 12.10)],
-            {"2026-11-02": 0.3, "2026-11-03": 0.3})
+            {"2026-11-01": 0.3, "2026-11-02": 0.3})
         self.assertEqual(2, res["fill_blocked"]["buy_blocked"])
         self.assertEqual(["2026-11-02", "2026-11-03"],
                          [e["date"] for e in res["build_failures"]])
@@ -148,15 +148,17 @@ class TestSellDeferralEvents(unittest.TestCase):
         return stats.compute({CODE: pos}, {CODE: close}, raw_by_code={CODE: raw})
 
     def _limit_down_rows(self):
+        # 10-31 收盘发买入信号 → 11-01 执行；11-01 收盘发卖出信号 → 11-02 执行。
         # 11-01 收 10.00 → 11-02 跌停价 = round(10.00×0.9,2) = 9.00，全天 9.00
         # 11-03 开板：收 8.60（续跌）→ 卖出价应取**当天收盘价**
-        return [("2026-11-01", 10.00, 9.80, 10.20),
+        return [("2026-10-31", 10.00, 9.80, 10.20),
+                ("2026-11-01", 10.00, 9.80, 10.20),
                 ("2026-11-02", 9.00, 9.00, 9.00),
                 ("2026-11-03", 8.60, 8.40, 8.80)]
 
     def test_deferred_sell_records_planned_and_actual(self):
         res = self._run(self._limit_down_rows(),
-                        {"2026-11-01": 0.3, "2026-11-02": 0.0})
+                        {"2026-10-31": 0.3, "2026-11-01": 0.0})
         self.assertEqual(1, res["fill_blocked"]["sell_deferred"])
         self.assertEqual(1, len(res["sell_deferrals"]))
         ev = res["sell_deferrals"][0]
@@ -170,11 +172,12 @@ class TestSellDeferralEvents(unittest.TestCase):
 
     def test_two_blocked_days_is_one_episode(self):
         """连着两天一字跌停 → 一次清仓延后（不是两次），被挡天数记 2。"""
-        rows = [("2026-11-01", 10.00, 9.80, 10.20),
+        rows = [("2026-10-31", 10.00, 9.80, 10.20),
+                ("2026-11-01", 10.00, 9.80, 10.20),
                 ("2026-11-02", 9.00, 9.00, 9.00),
                 ("2026-11-03", 8.10, 8.10, 8.10),      # 8.10 = round(9.00×0.9,2)
                 ("2026-11-04", 7.60, 7.40, 7.80)]
-        res = self._run(rows, {"2026-11-01": 0.3, "2026-11-02": 0.0})
+        res = self._run(rows, {"2026-10-31": 0.3, "2026-11-01": 0.0})
         self.assertEqual(2, res["fill_blocked"]["sell_deferred"])   # 被挡了 2 天
         self.assertEqual(1, len(res["sell_deferrals"]))             # 但只是一次延后
         ev = res["sell_deferrals"][0]
@@ -184,10 +187,11 @@ class TestSellDeferralEvents(unittest.TestCase):
 
     def test_cancelled_when_strategy_changes_mind(self):
         """延后期间策略又改主意要继续持有 → 这次清仓**没发生**。"""
-        rows = [("2026-11-01", 10.00, 9.80, 10.20),
+        rows = [("2026-10-31", 10.00, 9.80, 10.20),
+                ("2026-11-01", 10.00, 9.80, 10.20),
                 ("2026-11-02", 9.00, 9.00, 9.00),
                 ("2026-11-03", 9.50, 9.20, 9.60)]
-        res = self._run(rows, {"2026-11-01": 0.3, "2026-11-02": 0.0, "2026-11-03": 0.3})
+        res = self._run(rows, {"2026-10-31": 0.3, "2026-11-01": 0.0, "2026-11-02": 0.3})
         self.assertEqual(1, len(res["sell_deferrals"]))
         ev = res["sell_deferrals"][0]
         self.assertEqual("cancelled", ev["status"])
@@ -195,9 +199,10 @@ class TestSellDeferralEvents(unittest.TestCase):
         self.assertEqual("2026-11-02", ev["planned_date"])
 
     def test_no_deferral_on_normal_day(self):
-        res = self._run([("2026-11-01", 10.00, 9.80, 10.20),
+        res = self._run([("2026-10-31", 10.00, 9.80, 10.20),
+                         ("2026-11-01", 10.00, 9.80, 10.20),
                          ("2026-11-02", 9.60, 9.40, 9.70)],
-                        {"2026-11-01": 0.3, "2026-11-02": 0.0})
+                        {"2026-10-31": 0.3, "2026-11-01": 0.0})
         self.assertEqual(0, res["fill_blocked"]["sell_deferred"])
         self.assertEqual([], res["sell_deferrals"])
 

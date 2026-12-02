@@ -68,8 +68,9 @@ def _bars(codes, start=None, end=None, fields=None, adjust="hfq", progress=None)
         idx = [d for d in AVAIL.get(c, DATES) if lo <= d <= hi]
         if not idx:
             continue
+        px = [PRICE[c] + i for i in range(len(idx))]
         out[c] = pd.DataFrame(
-            {"close": [PRICE[c] + i for i in range(len(idx))]},
+            {"close": px, "open": px},
             index=pd.DatetimeIndex(idx),
         )
     return out
@@ -177,6 +178,13 @@ class TestRecommendLedger(unittest.TestCase):
         self.assertIn("AAA", sell)
         self.assertNotIn("AAA", hold)
         self.assertNotIn("AAA", buy)
+        # 卖出档也要给浮盈亏：成本沿用上次买入价，结算用本次执行日收盘价
+        self.assertIn("cost_price", sell["AAA"])
+        self.assertIn("pnl", sell["AAA"])
+        self.assertIn("pnl_pct", sell["AAA"])
+        self.assertAlmostEqual(
+            sell["AAA"]["pnl"],
+            round(sell["AAA"]["amount"] * sell["AAA"]["pnl_pct"], 2), places=2)
         # BBB：上次就持股 → 仍是持股，**不是**「今天新建仓」
         self.assertIn("BBB", hold)
         self.assertNotIn("BBB", buy)
