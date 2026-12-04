@@ -1102,8 +1102,10 @@ private void StRefreshCurStrategy()
             _stSellGrid = NewGrid(new List<GridColumn> {
                 new GridColumn("代码", "code") { IsCode = true, Jump = true },
                 NameColumn(),
+                new GridColumn("成本价", "cost_price", true),
                 new GridColumn("现价", "price", true),
                 new GridColumn("原仓位", "weight", true),
+                new GridColumn("浮盈亏", "pnl", true),
             });
             StPlaceGrid(_stSellGrid);
             _stSellGrid.SetSortable(true);       // 第 20 项
@@ -1471,7 +1473,7 @@ private void StRefreshCurStrategy()
             Skin(_stRecoCards);
 
             StFillRecoGrid(_stBuyGrid, j["buy"], false);
-            StFillRecoGrid(_stSellGrid, j["sell"], false);
+            StFillSellGrid(_stSellGrid, j["sell"]);
             StFillRecoGrid(_stHoldGrid, j["hold"], true);
             // 两张完整持仓表直接用后端字段；拿不到时清空（兼容旧结果体，不自己拼三档）。
             StFillHoldListGrid(_stTodayHoldGrid, J.Get(j, "today_holdings"), false);
@@ -1547,6 +1549,31 @@ private void StRefreshCurStrategy()
                         ri = grid.Rows.Add(J.StrOr(d["code"], ""), StName(d), J.FmtNum(d["price"]),
                             J.Pct100Plain(J.Num(d["weight"])));
                     }
+                }
+                grid.ResumeLayout();
+            }
+            grid.Fit();
+        }
+
+        /// <summary>卖出表：成本取上次买入价/基线成本，结算取本次执行日收盘价，显示浮盈亏。</summary>
+        private void StFillSellGrid(StockGrid grid, object list)
+        {
+            grid.Rows.Clear();
+            var arr = list as System.Collections.IList;
+            if (arr != null)
+            {
+                grid.SuspendLayout();
+                foreach (var it in arr)
+                {
+                    var d = it as Dictionary<string, object>;
+                    if (d == null) continue;
+                    double pnl = J.Num(J.Get(d, "pnl"));
+                    int ri = grid.Rows.Add(
+                        J.StrOr(J.Get(d, "code"), ""), StName(d),
+                        J.FmtNum(J.Get(d, "cost_price")), J.FmtNum(J.Get(d, "price")),
+                        J.Pct100Plain(J.Num(J.Get(d, "weight"))), J.Money(pnl));
+                    grid.Rows[ri].Cells[4].Style.ForeColor = _cSub;
+                    grid.Rows[ri].Cells[5].Style.ForeColor = pnl >= 0 ? C.UpErr : C.DownSoft;
                 }
                 grid.ResumeLayout();
             }

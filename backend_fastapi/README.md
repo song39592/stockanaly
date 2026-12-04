@@ -63,6 +63,11 @@ GET  /api/strategies/universe/summary → 回测范围预览（基池/剔除后�
                                        不会静默降级成「一只没剔」（见 universe.ScopeDataUnavailable）
 POST /api/strategies/backtest      → 回测结果（含 metrics / per_stock / **trades 逐笔成交明细** /
                                        trades_total / trades_truncated）
+                                       成交口径 v3（schema_version=3 / metrics.equity_model=
+                                       weight_next_open_close_strict_fill）：信号在收盘算出，
+                                       **下一交易日执行**；买入价=执行日未复权开盘价，
+                                       卖出价=执行日未复权收盘价，存量持仓吃收盘到收盘收益。
+                                       ⚠️ v2（信号日收盘成交）报告与 v3 **不可直接对比**。
                                        逐笔口径、两个上限与「为什么内联下发」详见
                                        strategies/ARCHITECTURE.md「逐笔明细的下发口径」
                                        scope.feasibility.build_failures = **建仓失败明细**
@@ -167,6 +172,9 @@ POST /api/strategies/backtest      → 回测结果（含 metrics / per_stock / 
 POST /api/strategies/recommend          → 启动「单日策略」异步任务（目标执行日 → 信号日
                                         由后端反推；date-context 给默认执行日 / 数据状态）
 GET  /api/strategies/recommend/result   → 三档 buy/sell/hold + 两张完整持仓表：
+                                        sell 行带 cost_price / pnl / pnl_pct：
+                                        成本统一取执行日开盘价（买入时落账，下次继承），
+                                        结算 = 本次执行日收盘价；
                                         today_holdings    = 执行前持仓（= hold + sell），
                                                           weight 是**当前**权重，卖出的票也在；
                                         tomorrow_holdings = 执行后目标组合（= hold + buy），

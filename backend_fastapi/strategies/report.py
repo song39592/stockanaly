@@ -173,7 +173,7 @@ def _summarize(report: dict) -> dict:
         # 同策略同区间，池子却不同，只能靠猜。
         "exclude": scope.get("exclude") or [],
         "exclusion": scope.get("exclusion") or {},
-        # ---- 横向对比指标（schema_version=2）----
+        # ---- 横向对比指标（schema_version=3；旧 v2 报告不可直接对比）----
         "total_return": _num(metrics.get("total_return")),
         "annual_return": _num(metrics.get("annual_return")),
         "max_drawdown": _num(metrics.get("max_drawdown")),

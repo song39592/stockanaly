@@ -66,13 +66,13 @@ class TestStrictFillModel(unittest.TestCase):
              (12.10, 12.10, 12.10), (13.31, 13.20, 13.31),
              (14.00, 13.90, 14.00)],
         )
-        out = _run([0.0, 0.5, 0.5, 0.5, 0.5], close, raw)
-        # 两天都没买进 → d3 建仓 → 只吃 d4 的涨幅 13.31→14.00
+        out = _run([0.5, 0.5, 0.5, 0.5, 0.5], close, raw)
+        # 信号 d1~d4 → 执行 d2~d5；d2/d3 两天买不进 → d4 建仓 → 只吃 d5 的 13.31→14.00
         expect = 100000.0 * (1 + 0.5 * (14.00 / 13.31 - 1.0))
         self.assertAlmostEqual(out["equity"][-1], expect, places=2)
         self.assertEqual(out["fill_blocked"]["buy_blocked"], 2)
-        # 利用率：d1~d3 都是 0，d4 才 0.5
-        self.assertAlmostEqual(out["metrics"]["capital_utilization"], 0.125, places=6)
+        # 利用率：执行日 d2/d3 买不进为 0，d4/d5 才 0.5
+        self.assertAlmostEqual(out["metrics"]["capital_utilization"], 0.25, places=6)
 
     def test_same_setup_without_limit_up_earns_return(self):
         """对照组：d1 不是一字板 → 正常建仓、正常吃涨幅。"""
@@ -81,7 +81,7 @@ class TestStrictFillModel(unittest.TestCase):
             [(10.0, 10.0, 10.0), (10.5, 10.2, 10.0),
              (11.0, 11.0, 11.0), (12.0, 12.0, 12.0), (12.0, 12.0, 12.0)],
         )
-        out = _run([0.0, 0.5, 0.5, 0.5, 0.5], close, raw)
+        out = _run([0.5, 0.5, 0.5, 0.5, 0.5], close, raw)
         self.assertGreater(out["equity"][-1], 109000.0)
         self.assertEqual(out["fill_blocked"]["buy_blocked"], 0)
 
@@ -93,21 +93,24 @@ class TestStrictFillModel(unittest.TestCase):
             [(10.0, 10.0, 10.0), (9.0, 9.0, 9.0),
              (9.0, 9.0, 9.0), (9.0, 9.0, 9.0), (9.0, 9.0, 9.0)],
         )
-        out = _run([0.0, 0.5, 0.5, 0.5, 0.5], close, raw)
-        # d2 一字跌停 10→9 → 权重 0.5 → 净值 -5%
+        out = _run([0.5, 0.5, 0.5, 0.5, 0.5], close, raw)
+        # d2 开盘买入（10.00）→ d3 收盘 9.00 → 权重 0.5 → 净值 -5%
         self.assertAlmostEqual(out["equity"][-1], 95000.0, places=2)
         self.assertEqual(out["fill_blocked"]["buy_blocked"], 0)
 
     def test_limit_up_sell_is_not_blocked(self):
         """涨停板上全是买单 → 卖单能成交 → 不该被当成"卖不出"。"""
+        # d2 普通日建仓，d3 涨停开盘/收盘 → 卖出按 d3 收盘价成交。
         close, raw = _mk(
-            [10.0, 10.0, 11.0, 11.0, 11.0],
-            [(10.0, 10.0, 10.0), (11.0, 11.0, 11.0),
+            [10.0, 10.5, 11.0, 11.0, 11.0],
+            [(10.0, 10.0, 10.0), (10.6, 10.4, 10.5),
              (11.0, 11.0, 11.0), (11.0, 11.0, 11.0), (11.0, 11.0, 11.0)],
         )
         out = _run([0.5, 0.5, 0.0, 0.0, 0.0], close, raw)
         self.assertEqual(out["fill_blocked"]["sell_deferred"], 0)
-        self.assertAlmostEqual(out["equity"][-1], 105000.0, places=2)
+        # 本 helper 的 open=close：d2 买入价即 10.5，收益来自 d2→d3 的 10.5→11.0。
+        expect = 100000.0 * (1 + 0.5 * (11.0 / 10.5 - 1))
+        self.assertAlmostEqual(out["equity"][-1], expect, places=2)
 
     # ---------- 卖出侧：一字跌停 → 清零延后 ----------
     def test_limit_down_sell_is_deferred(self):
@@ -117,7 +120,7 @@ class TestStrictFillModel(unittest.TestCase):
             [(10.0, 10.0, 10.0), (10.0, 10.0, 10.0),
              (9.0, 9.0, 9.0), (8.5, 8.2, 8.3), (8.4, 8.3, 8.3)],
         )
-        out = _run([0.5, 0.5, 0.0, 0.0, 0.0], close, raw)
+        out = _run([0.5, 0.0, 0.0, 0.0, 0.0], close, raw)
         self.assertEqual(out["fill_blocked"]["sell_deferred"], 1)
         # 延后期间仍持仓 → d3 的 9.00→8.30 的跌幅照计
         expect = 100000.0 * (1 + 0.5 * (9.0 / 10.0 - 1.0)) * (1 + 0.5 * (8.3 / 9.0 - 1.0))
@@ -146,7 +149,7 @@ class TestStrictFillModel(unittest.TestCase):
         """口径标识必须变，否则新旧报告会被混读。"""
         close, raw = _mk([10.0] * 5, [(10.0, 10.0, 10.0)] * 5)
         out = _run([0.0] * 5, close, raw)
-        self.assertEqual(out["metrics"]["equity_model"], "weight_strict_fill")
+        self.assertEqual(out["metrics"]["equity_model"], "weight_next_open_close_strict_fill")
 
 
 if __name__ == "__main__":

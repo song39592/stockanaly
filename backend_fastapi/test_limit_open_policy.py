@@ -11,8 +11,8 @@
      （limit_open.canceled_builds）—— 两者的计数不能混。
   4. **回归保护**：默认（不传 policy = keep）时净值与改动前**逐位相同**。
 
-⚠️ 引擎的建仓日 = **信号日**（`dw[t] = W[t] - W[t-1]`，按收盘价成交、隔日承担收益），
-故「涨停开盘」判定落在**建仓日当天**——与既有的「一字涨停买不进」同一建仓日、
+⚠️ 目标权重在信号日给出、下一交易日执行：建仓按**执行日开盘价**成交，
+故「涨停开盘」判定落在**执行日当天**——与既有的「一字涨停买不进」同一执行日、
 同一份 raw 数据（口径同源）。
 """
 from __future__ import annotations
@@ -100,8 +100,8 @@ def _run(raws, closes=None, positions=None, policy=None, code=CODE):
     if closes is None:
         closes = [r[3] for r in raws]
     if positions is None:
-        # d2 建仓（权重变正），d5 清零 → 覆盖「建仓 + 持有 + 卖出」
-        positions = [0.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+        # 信号 d1 建仓 → d2 执行；信号 d5 清零 → d6 执行（覆盖建仓 + 持有 + 卖出）
+        positions = [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
     close, raw = _mk(closes, raws, code)
     kw = {}
     if policy is not None:
@@ -183,15 +183,24 @@ class TestEnginePolicy(unittest.TestCase):
         b = _run(BROKEN, policy=limit_price.POLICY_KEEP)
         self.assertEqual(a["equity"], b["equity"])
         self.assertEqual(a["limit_open"]["canceled_builds"], 0)
-        # keep：d2 建成 → d3 起有收益
-        self.assertGreater(b["metrics"]["total_return"], 0.0)
+        # keep：d2 按涨停开盘价 11.00 买入、当日收 10.60 → 这一笔本身是亏的；
+        # 本测试只钉住「默认=显式 keep」，不假设收益方向。
+        self.assertIsNotNone(b["metrics"]["total_return"])
 
     def test_cancel_defers_the_return(self):
-        """撤单比 keep 少赚：撤单那一笔根本没买 → 收益往后挪。"""
+        """撤单那一笔没买：收益整体后移。
+
+        这组假行情里 d2 涨停开盘 11.00、收盘却只有 10.60，按开盘价买入是亏的；
+        撤单反而避开了这笔亏损。断言只钉「两种口径不同且撤单确实没建仓」，
+        不把旧口径的「撤单一定少赚」当成不变式。
+        """
         keep = _run(BROKEN, policy=limit_price.POLICY_KEEP)
         cancel = _run(BROKEN, policy=limit_price.POLICY_CANCEL)
-        self.assertLess(cancel["metrics"]["total_return"],
-                        keep["metrics"]["total_return"])
+        self.assertNotEqual(cancel["metrics"]["total_return"],
+                            keep["metrics"]["total_return"])
+        self.assertNotEqual(cancel["equity"], keep["equity"])
+        self.assertEqual(cancel["limit_open"]["canceled_builds"], 1)
+        self.assertEqual(keep["limit_open"]["canceled_builds"], 0)
 
     def test_reseal_buys_the_sealed_one(self):
         """涨停条件单：收盘封住 → 建仓（与 keep 同）；没封住 → 撤单。"""
@@ -223,7 +232,7 @@ class TestEnginePolicy(unittest.TestCase):
         raws_b = [(c, c, c, c) for c in closes_b]
         close_a, raw_a = _mk(closes_a, BROKEN)
         close_b, raw_b = _mk(closes_b, raws_b, CODE2)
-        pos = [0.0, 0.5, 0.5, 0.5, 0.5, 0.0]
+        pos = [0.5, 0.5, 0.5, 0.5, 0.0, 0.0]
         kw = dict(
             initial_capital=100000.0,
             commission=0.0, stamp_duty=0.0, slippage=0.0, min_commission=0.0,

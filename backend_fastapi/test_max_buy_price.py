@@ -15,7 +15,7 @@ def _setup(closes, target=None):
     """构造 positions + hfq close + 未复权 raw。high/low 有振幅，避开一字板判定。"""
     close = pd.Series([10.0] * len(DATES), index=DATES)
     if target is None:
-        target = [0.0, 1.0, 1.0, 1.0, 1.0]      # t=1 起满仓（信号日 = t-1）
+        target = [1.0, 1.0, 1.0, 1.0, 1.0]      # t=1 起满仓（信号日 = t-1，隔日执行）
     pos = pd.Series(target, index=DATES)
     raw = pd.DataFrame({
         "open": closes,
@@ -58,7 +58,7 @@ class TestMaxBuyPrice(unittest.TestCase):
     def test_rebuild_after_sell_is_blocked(self):
         """卖出后重新建仓，若信号日价超上限仍要拦（不是「买过就永久放行」）。"""
         pos, close, raw = _setup([8.0, 8.5, 9.0, 9.0, 9.0],
-                                 [0.0, 1.0, 1.0, 0.0, 1.0])
+                                 [1.0, 1.0, 0.0, 1.0, 1.0])
         out = compute({CODE: pos}, {CODE: close}, raw_by_code={CODE: raw},
                       max_buy_price=8.7)
         # t=4 重新建仓，信号日 t=3 = 9 元 > 8.7 → 拦 1 次
