@@ -44,6 +44,8 @@ class ParamSpec:
     筹码公式的 `registry.scan()`），本模块不重复校验，避免两处规则漂移。
 
     `choices` 只对 `type="choice"` 有意义；`min` / `max` 对 choice 无意义。
+    `step` 是数值控件滚轮步进（float/int）；None = 前端按既有范围规则自动选
+    （int=1，float 大范围=1，float 小范围=0.01）。
     """
     name: str
     type: str
@@ -52,6 +54,7 @@ class ParamSpec:
     max: float | None = None
     choices: list | None = None
     label: str = ""
+    step: float | None = None
 
 
 __all__ = ["ParamSpec"]

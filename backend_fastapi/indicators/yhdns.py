@@ -16,8 +16,9 @@
   **百分数 0~100**，正好对应原式里的 `WINNER(CLOSE)*100`，不用再乘 100。
 * `HSL` 用 `data.get_turnover` 的既有口径（成交量(手)×100 ÷ 流通股本(股)，
   截断 [0,1] 后 ×100 转为百分数），与指标 `VOL` 同源，不在本文件重算 VOL/CAPITAL。
-* `REF(...,1)` 用 `shift(1)`；`EMA(X,5)` 用 pandas `ewm(span=5, adjust=False)`，
-  与通达信递推式一致。前段不足周期自然留 NaN，不裁索引。
+* 计算层已下沉到 `formulas/yhdns.py`（与策略 `yhdns_cross` **同一份代码**）：
+  `REF(...,1)` / `MA` / `EMA` / `MA系数` 都在那里；本文件只做取数与展示包装。
+  这样副图看到的线与策略选股用的数是同一条，不会各写一遍而悄悄漂移。
 * 换手率取不到（缺流通股本）时整条输出 NaN，不静默补 0 ——
   否则「没有换手调节」会被误读成「换手率为 0」。
 
@@ -31,6 +32,7 @@ import pandas as pd
 from .base import ParamSpec, indicator, series_line
 from .data import code_of, chip_rows_of, get_turnover, period_of
 from formulas.winner import winner_series
+from formulas.yhdns import yhdns_series
 
 
 @indicator(
@@ -68,10 +70,11 @@ def yhdns(df: pd.DataFrame, *, ctx=None, formula: str = "tri_decay",
     # WINS：前一日获利盘比例（百分数）。分界用当日 close，与 WIN / KL 同一内核。
     rows, frames = chip_rows_of(df, formula_id=formula, code=code)
     close = df["close"].astype(float).to_numpy()
-    wins = pd.Series(winner_series(rows, frames.centers, close), index=df.index).shift(1)
+    winner_pct = pd.Series(winner_series(rows, frames.centers, close), index=df.index)
 
-    hsl_ma = hsl.rolling(int(hsl_ma_period), min_periods=int(hsl_ma_period)).mean()
-    effective = wins * (1.0 + hsl_ma / float(hsl_divisor))
-    yhdns_line = effective.ewm(span=int(ema_period), adjust=False).mean()
-
+    # REF / MA / EMA / MA系数 的唯一实现：formulas/yhdns.py（策略侧复用同一份）。
+    yhdns_line = yhdns_series(
+        winner_pct, hsl,
+        hsl_ma_period=hsl_ma_period, ema_period=ema_period, ma_coef=hsl_divisor,
+    )
     return {"series": [series_line("YHDNS", yhdns_line)]}

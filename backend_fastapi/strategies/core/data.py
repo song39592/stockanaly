@@ -26,6 +26,7 @@ import datetime as dt
 import sys
 import time
 
+import numpy as np
 import pandas as pd
 
 import kline_service
@@ -34,7 +35,7 @@ from core import db as _core_db
 from core.bars_schema import STANDARD_BAR_COLUMNS, adjust_price_scaled_columns
 
 # 只取异常类型（运行控制住在独立模块，避免数据层反向依赖契约层 base）
-from .runcontrol import Cancelled
+from .runcontrol import Cancelled, checkpoint
 
 # 对外只暴露 OHLCV + 成交额：保持与原先（经 indicators.data.get_ohlcv）一致的列集合，
 # 避免 turnover 等列混进策略的 DataFrame 改变既有行为。
@@ -990,6 +991,87 @@ def load_strong_pool(start: str, end: str, threshold: int = 90,
         return pool, change, None
     except Exception as exc:                       # noqa: BLE001 - 计算失败降级
         return {}, {}, f"RPS 强势池计算失败：{exc}"
+
+
+def load_yhdns_panel(codes, start: str, end: str, *, formula_id: str = "tri_decay",
+                     bins: int = 80, hsl_ma_period: int = 5, ema_period: int = 5,
+                     ma_coef: float = 200.0,
+                     warmup_days: int = 250) -> tuple[dict[str, pd.Series], str | None]:
+    """YHDNS 面板（策略侧统一取数入口，返回 `{code: Series}` 与 error）。
+
+    ⚠️ 本函数只做**取数与对齐**，YHDNS 的 REF/MA/EMA/MA系数口径在
+    `formulas.yhdns.yhdns_series`（与副图指标 `YHDNS` 同一份代码）——
+    策略文件不得再写一遍。
+
+    口径与指标 `YHDNS` 一致（除回测区间外）：
+      * 筹码矩阵与 close 都用 **qfq**，避免价格 / 分箱错位；
+      * `HSL` = 原始成交量(手)×100 ÷ 流通股本(股)，按 [0,1] 截断后 ×100 成百分数，
+        与指标 `VOL` / `get_turnover` 同源；
+      * `warmup_days` 只用于预热筹码矩阵和均线，策略侧按 `start` 过滤信号日。
+    """
+    try:
+        import chipformulas as chip_formulas
+        from formulas.winner import winner_series
+        from formulas.yhdns import yhdns_series
+    except Exception as exc:                       # noqa: BLE001 - 插件/内核不可用降级
+        return {}, f"YHDNS 计算内核不可用：{exc}"
+
+    codes = [str(c).strip() for c in codes if str(c).strip()]
+    if not codes or not start or not end:
+        return {}, "YHDNS 缺少代码或区间"
+    try:
+        warm_start = (dt.date.fromisoformat(str(start)[:10])
+                      - dt.timedelta(days=max(0, int(warmup_days)))).isoformat()
+    except ValueError:
+        warm_start = str(start)[:10]
+
+    try:
+        qfq = load_bars(codes, warm_start, end, fields=["close"], adjust="qfq")
+        raw = load_bars(codes, warm_start, end, fields=["volume"], adjust="raw")
+        shares = price_store.float_shares_all(codes, str(end)[:10])
+    except Exception as exc:                       # noqa: BLE001 - 取数失败降级
+        return {}, f"YHDNS 取数失败：{exc}"
+
+    out: dict[str, pd.Series] = {}
+    for code in codes:
+        checkpoint()
+        df = qfq.get(code)
+        r = raw.get(code)
+        if df is None or df.empty or "close" not in df.columns:
+            record_skip(code, "YHDNS 行情不可得")
+            continue
+        try:
+            res = chip_formulas.compute_matrix(
+                code, formula_id=formula_id, start=warm_start, end=end,
+                adjust="qfq", bins=int(bins), period="day", offline=True)
+        except Exception as exc:                   # noqa: BLE001 - 单票失败不拖垮整批
+            record_skip(code, f"YHDNS 筹码矩阵不可得（{type(exc).__name__}: {exc}）")
+            continue
+        if res is None or not len(res.dates):
+            record_skip(code, "YHDNS 筹码矩阵为空")
+            continue
+
+        lookup = {str(d)[:10]: i for i, d in enumerate(res.dates)}
+        rows = np.full((len(df), res.pct.shape[1]), np.nan)
+        for i, day in enumerate(df.index):
+            j = lookup.get(str(day)[:10])
+            if j is not None:
+                rows[i] = res.pct[j]
+        close = df["close"].astype(float).to_numpy()
+        winner_pct = pd.Series(winner_series(rows, res.centers, close), index=df.index)
+
+        n_shares = float(shares.get(code) or 0.0)
+        vol = (pd.to_numeric(r["volume"], errors="coerce").reindex(df.index)
+               if r is not None and "volume" in r.columns
+               else pd.Series(float("nan"), index=df.index))
+        hsl_pct = ((vol * 100.0 / n_shares).clip(0.0, 1.0) * 100.0
+                   if n_shares > 0
+                   else pd.Series(float("nan"), index=df.index))
+
+        out[code] = yhdns_series(
+            winner_pct, hsl_pct,
+            hsl_ma_period=hsl_ma_period, ema_period=ema_period, ma_coef=ma_coef)
+    return out, None
 
 
 def recent_trading_days(n: int = 5) -> list[str]:

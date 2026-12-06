@@ -367,6 +367,7 @@ lowerPanels: Series[][]          // 每个 lower 指标一组，纵向堆叠成�
 | `min` / `max` | 数值范围（含），前端做输入限制 |
 | `choices` | `choice` 类型的可选项 |
 | `label` | 前端展示的中文标签 |
+| `step` | 数值参数滚轮步进（可选）；None = 前端按范围自动选（int=1，float 大范围=1 / 小范围=0.01） |
 
 ---
 

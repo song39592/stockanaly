@@ -463,7 +463,9 @@ private void StRefreshCurStrategy()
                 decimal lo = (decimal)Math.Max(int.MinValue, mn);
                 decimal hi = (decimal)Math.Min(int.MaxValue, mx);
                 decimal def = (decimal)Clamp(J.NumOr(p["default"], 0), (double)lo, (double)hi);
-                var n = new WheelValueBox(lo, hi, 1m, def);
+                // step 由后端 ParamSpec 指定；未指定仍按整数 1。
+                decimal step = (decimal)Math.Max(1.0, J.NumOr(J.Get(p, "step"), 1.0));
+                var n = new WheelValueBox(lo, hi, step, def);
                 n.Width = 100;
                 ctrl = n;
             }
@@ -474,9 +476,12 @@ private void StRefreshCurStrategy()
                 decimal lo = (decimal)mn;
                 decimal hi = (decimal)mx;
                 decimal def = (decimal)Clamp(J.NumOr(p["default"], 0), mn, mx);
-                // 大范围浮点参数（JWZZ 触发阈值 ‰：-500~2000）按 1 步进：0.01 在滚轮里几乎调不动。
-                // 小范围系数（仓位 / 倍量等）保持 0.01 细调。
-                decimal step = (mx - mn >= 1000) ? 1m : 0.01m;
+                // 默认：大范围浮点参数（JWZZ 触发阈值 ‰：-500~2000）按 1 步进，
+                // 小范围系数（仓位 / 倍量等）按 0.01 细调；后端 ParamSpec.step 可覆盖
+                // （如 YHDNS 上下穿阈值：0~200 但要求按 1 步进）。
+                decimal fallbackStep = (mx - mn >= 1000) ? 1m : 0.01m;
+                decimal step = (decimal)Math.Max(0.01,
+                    J.NumOr(J.Get(p, "step"), (double)fallbackStep));
                 var n = new WheelValueBox(lo, hi, step, def);
                 n.Width = 100;
                 ctrl = n;
