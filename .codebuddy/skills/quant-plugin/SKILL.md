@@ -90,4 +90,4 @@ description: 新增或编辑量化插件（指标 indicators、策略 strategies
 - 改指标计算逻辑后不跑 golden 更新 = 直接让 `test_indicators_golden` 失败，不许跳过
 - 不要把共用口径留在语义专属包里（如筹码包里放非筹码内核）
 - 任何口径改动都要考虑报告可比性：改了统计口径 bump `SPEC_VERSION`，改了策略算法 bump `strategy.version`
-- 完整纪律与佐例 → `.codebuddy/rules/data-analysis.md` 第一部分
+- 实验纪律 → `.codebuddy/rules/data-analysis.md`；读报告纪律 → `.codebuddy/rules/report-analysis.md`；佐例 → `docs/backtest-credibility.md`
