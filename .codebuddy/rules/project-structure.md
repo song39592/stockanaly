@@ -84,6 +84,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 
 > ⚠️ `/api/system/storage` 的前缀**一字都不能改** —— Windows 启动器直接探这个地址
 > （`launcher/StockPoolLauncher.cs` 的 `RefreshDataDir` / `SaveDataDir`）。
+
 ## 四、单一来源清单（改这里，别处自动生效）
 
 | 事实 | 唯一权威 | 其它引用点 |
@@ -100,7 +101,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 | 完整性签名 + 密钥密封 | `core/crypto.py` + `core/dpapi.py` | `core/db.py`、`features/system/integrity.py` |
 | 日志 | `core/logutil.py` | 全仓 |
 | 指标 / 策略共用的纯计算 | `formulas/` | `indicators/*`、`strategies/*` |
-| 涨跌停幅度 / 涨停价 / 一字板 / **炸板**判定（统计层 + 策略层共用） | `core/limit_price.py` | `strategies/core/stats.py`（可行性判定 + 严格成交模型）、`strategies/jwzz_cross_safe.py`（跳过炸板买入）。⚠️ **别在策略里再抄一份涨停判定**；⚠️ 既存第二份：`features/stock/profile.py` 的涨停连板统计自带一份（**含北交所 30%**，本模块不含）—— 默认范围剔除北交所 → 回测不受影响 |
+| 涨跌停幅度 / 涨停价 / 一字板 / **炸板**判定（统计层 + 策略层共用） | `core/limit_price.py` | `strategies/core/stats.py`（可行性判定 + 严格成交模型）、`strategies/jwzz_cross_safe.py`（跳过炸板买入）。⚠️ **别在策略里再抄一份涨停判定**；⚠️ 既存第二份：`features/stock/profile.py` 的涨停连板统计自带一份（**含北交所 30%**）→ 默认范围剔除北交所，回测不受影响 |
 | 指标数值基准 | `indicators/_golden.json` | `test_indicators_golden.py` |
 | 回测范围口径（剔除规则 / 判定基准日 / 市值） | `strategies/core/universe.py` | `strategies_routes.py`（只调 `spec_from_request`） |
 | 数据库表结构 | `docs/database.md` | 建表代码在 `core/db.py` / `core/price_store.py` |
@@ -121,18 +122,16 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 
 ## 六、单一来源模块的坑（对应第四节的行）
 
-- `core/bars_schema.py` —— ⚠️ 新增量纲为「价」的列（如成交额）时，必须同时加进 `PRICE_SCALED_COLUMNS`。
+- `core/bars_schema.py` —— ⚠️ 新增量纲为「价」的列（如成交额）时，必须同时加进 `PRICE_SCALED_COLUMNS`
+  （见 `backend-conventions.md` §三）。
 - `core/indices.py` —— 指数**不是股票**：code 带市场前缀（`sh000001`），落独立表 `index_bars`。
-  「是不是指数」的判定只此一份；前端只做**形态**镜像（清单与名称一律走 `/api/history/indices`），
+  「是不是指数」的判定只此一份；前端只做**形态**镜像（清单走 `/api/history/indices`），
   别在 C# 里再抄一份清单 —— 两份清单迟早漂移。
 - `core/tdx_reader.py` —— ⚠️ `detect()` 必须**轻量**（秒级，被「目录是否可用」的热路径反复调用）；
-  全量覆盖度走 `coverage_stats()`（并发全扫 + 结果缓存），**不要**把全扫塞进 `detect()`。
-  覆盖度里的「最新日」以**众数**（`last_mode`）为准而非最大日期 —— 刚下载完日线时常见
-  「只有 1 只更新到今天、绝大多数停在昨天」，按 max 显示既难看又完全误导；缺口判定同样按众数比。
-- `formulas/` —— ⚠️ 不要把共用内核塞进 `chipformulas/core/`（那是筹码语义）——
-  那会让「非筹码的东西住在筹码包里」变成默认惯例，下一个新增的人照抄。
-- `indicators/_golden.json` —— 改了指标计算逻辑或新增指标后**必须** `python -m indicators.golden --update`，
-  否则 `test_indicators_golden` 失败；基准文件入库。
+  全量覆盖度走 `coverage_stats()`，**不要**把全扫塞进 `detect()`。
+  覆盖度里的「最新日」以**众数**（`last_mode`）为准而非最大日期（刚下载完常见「只有 1 只
+  更新到今天」，按 max 显示既难看又误导）。
+- `indicators/_golden.json` —— 指标数值基准（见 `backend-conventions.md` §二）。
 
 ## 七、后端插件包（指标 / 策略 / 筹码）
 

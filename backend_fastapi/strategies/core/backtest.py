@@ -72,6 +72,8 @@ import threading
 import time
 
 from . import base, data, stats, universe
+from .progress import (BT_STAGES, RECO_STAGES, StageProgress, as_stage_progress,
+                       install_sink, remove_sink)
 from core.limit_price import POLICY_KEEP, POLICIES, POLICY_LABELS
 
 # 「该不该注入给策略、在什么区间能注入」是**股票池层**（universe）的口径：
@@ -91,6 +93,16 @@ def _load_names(codes: list[str]) -> dict[str, str]:
     return data.load_names(codes)
 
 
+def _legacy_done(task: dict, state: dict) -> None:
+    """旧字段 `done` 按总体百分比折算（`total` 不变）—— 只为旧消费方保底。
+
+    ⚠️ 权威口径是 `percent`（单调不减）；`done/total` 不再是「已测只数」，
+    任何按它算比例的新代码都应该改读 `percent`。**调用方必须已持锁。**
+    """
+    total = int(task.get("total") or 0)
+    task["done"] = int(round(total * float(state.get("percent") or 0.0) / 100.0))
+
+
 def _collect_skips(errors: list[str]) -> list[str]:
     """把策略层登记的「跳过标的」并进 errors（汇总条排在首位）。
 
@@ -107,7 +119,7 @@ def _collect_skips(errors: list[str]) -> list[str]:
 
 
 def _prepare(codes: list[str], start: str | None, end: str | None,
-             adjust: str = "hfq", progress=None) -> tuple[dict, list[str]]:
+             adjust: str = "hfq", progress=None, full: bool = False) -> tuple[dict, list[str]]:
     """预检取数：返回 (可用标的 {code: DataFrame}, 跳过说明列表)。
 
     回测与推荐共用——同一份底层缓存（data.load_bars 逐标的缓存），不重复 I/O。
@@ -116,8 +128,13 @@ def _prepare(codes: list[str], start: str | None, end: str | None,
     ⚠️ 这里**只负责取数**，不再判「根数够不够」：那道关在股票池层
     （`universe.filter_available`），编排层只消费它的结论。
     以前两道关分属两个文件 → 界面显示的只数与实跑能差几只。
+
+    `full=True` = 按**标准列全集**取（回测用）：策略随后自己取数时直接命中缓存
+    → 少一整轮读盘（实测省 293 秒）。调用方仍只用 close。
+    ⚠️ 不给 `load_bars` 加新关键字：多处测试用固定签名的假实现替换它。
     """
-    bars = data.load_bars(codes, start, end, fields=["close", "open"], adjust=adjust,
+    cols = list(data.STANDARD_BAR_COLUMNS) if full else ["close", "open"]
+    bars = data.load_bars(codes, start, end, fields=cols, adjust=adjust,
                           progress=progress)
     usable: dict[str, object] = {}
     errors: list[str] = []
@@ -209,14 +226,17 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
     # 这是唯一既「调用频繁」又「已在调用栈上」的插入点 —— 在这里响应能让
     # load_bars / _prepare 正常 unwind，而不是留一堆半开的读取任务。
     # 第二个检查点在策略内部（base.checkpoint），由策略逐标的调用。
-    _raw_progress = progress
+    #
+    # ⚠️ `progress` 现在是**阶段化**的（见 core/progress.py）：它既是数据层的
+    #    计数回调 progress(done, total)，又能切阶段 begin(stage)。
+    #    阶段化的意义：一次回测要读盘 4 轮（预检 / 策略取数 / 成交价 / 异动过滤），
+    #    以前只有第 1 轮接了回调 → 进度条在第 371 秒冲到 100%，
+    #    之后 700 多秒完全静默（用户看到的「进度条 100% 但还在跑」）。
+    _prog = as_stage_progress(progress, BT_STAGES)
 
     def _tick(done, total):
         base.checkpoint()
-        if _raw_progress is not None:
-            _raw_progress(done, total)
-
-    progress = _tick
+        _prog(done, total)
 
     requested = len(codes)
     # 取数区间（短窗口要向前多取预热根）—— **唯一实现**在股票池层：
@@ -227,27 +247,31 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
 
     _require_pool(strategy_id, start, end)
 
-    usable, errors = _prepare(codes, start, end, progress=progress)
+    # 阶段 1：读取行情（预检）。
+    # ⚠️ `full=True`：一次把**标准列全集**取齐，策略随后自己取数时直接命中缓存
+    #    → 少一整轮读盘（实测全市场 3936 只省 293 秒，占全流程 26%）。
+    _prog.begin("prepare")
+    usable, errors = _prepare(codes, start, end, progress=_tick, full=True)
     if not usable:
         raise RuntimeError("所选范围内没有可用数据，无法回测")
+    _prog.finish()
 
-    # 取数完了，进入策略计算。策略函数是自己遍历 ctx.codes 的（见 base.run），
-    # 外部插不进逐票回调，故这一段只能报**阶段**、不能报「已测只数」——
-    # 进度条上要把「加载数据」与「计算信号」区分开，否则用户会以为卡住了。
-    if progress is not None:
-        try:
-            progress(-1, -1)          # 哨兵：-1 表示进入不可细分的阶段
-        except Exception:
-            pass
+    # 阶段 2：计算策略信号。
+    # 策略函数是自己遍历 ctx.codes 的（见 base.run），外部插不进逐票回调 ——
+    # 但策略内部的取数走 data.load_bars，会退回本线程的取数接收器报到本阶段。
+    _prog.begin("strategy")
     ctx = base.StrategyContext(codes=list(usable.keys()), start=start, end=end, adjust="hfq")
     # 策略层跳过的标的（如筹码矩阵不可得）必须显式回传：
     # 否则「少算了多少只」不可见 → 同一区间不同时间跑出不同结果也无从解释。
     # run 前先 drain 一次：清掉上一次运行残留的记录（同进程连续跑多个策略时）。
     data.drain_skips()
+    _prev_sink = install_sink(_tick)
     try:
         signals = base.run(strategy_id, ctx, params)
     finally:
+        remove_sink(_prev_sink)
         _collect_skips(errors)
+    _prog.finish()
 
     close_by_code = {c: usable[c]["close"] for c in usable}
     positions = base.signals_to_positions(signals, close_by_code)
@@ -276,23 +300,32 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
     except Exception:                          # noqa: BLE001 - 定位失败不该拖垮回测
         changed = list(positions.keys())
     raw_by_code: dict = {}
+    # 阶段 3：取成交价（可行性判定用未复权价 —— 涨跌停作用于真实价格）。
+    _prog.begin("price")
     if changed:
         try:
-            raw_by_code = data.load_bars_raw_for(changed, start, end)
+            raw_by_code = data.load_bars_raw_for(changed, start, end, progress=_tick)
             data.release_cache(changed, adjust="raw")   # 取完即还，别挂在内存里
         except Exception as exc:               # noqa: BLE001 - 明细不该拖垮回测
             errors.append(f"可行性判定取原始价失败：{type(exc).__name__}: {exc}")
+    _prog.finish()
 
     # 买入时异动过滤：独立取数（含 31 根预热、lag=1），只对权重变动过的票取，
     # 不挪动策略输入区间 —— 否则回测变化来自「信号 + 过滤」两处，无法归因。
     abnormal_by_code: dict = {}
+    # 阶段 4：异动过滤取数。
+    _prog.begin("abnormal")
     if abnormal_filter:
         try:
-            abnormal_by_code = data.load_abnormal_for(changed, start, end, abnormal_filter)
+            abnormal_by_code = data.load_abnormal_for(changed, start, end, abnormal_filter,
+                                                      progress=_tick)
         except Exception as exc:               # noqa: BLE001 - 过滤失败不该拖垮回测
             errors.append(f"异动过滤取数失败（本次按不过滤跑）：{type(exc).__name__}: {exc}")
             abnormal_by_code = {}
+    _prog.finish()
 
+    # 阶段 5：统计与写报告（这一段不可细分 → 进度停在本阶段起点）。
+    _prog.begin("stats")
     core = stats.compute(positions, close_by_code, initial_capital=initial_capital,
                          commission=commission, stamp_duty=stamp_duty,
                          slippage=slippage, min_commission=min_commission,
@@ -765,10 +798,12 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
 
     _raw_reco = progress
 
+    # 阶段化进度（口径见 core/progress.py）：推荐与回测同一套。
+    _prog = as_stage_progress(progress, RECO_STAGES)
+
     def _rtick(done, total):
         base.checkpoint()
-        if _raw_reco is not None:
-            _raw_reco(done, total)
+        _prog(done, total)
 
     progress = _rtick
 
@@ -801,6 +836,7 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
     # 为什么只留索引：`signals_to_positions` 只用 `close.index`（对齐信号日期），
     # **从不读价格**。所以这一步没必要留着整份 DataFrame。
     idx_by_code: dict[str, list[str]] = {}
+    _prog.begin("prepare")
     for i in range(0, len(codes), _RECO_BATCH):
         batch = codes[i:i + _RECO_BATCH]
         part, errs = _prepare(batch, start, end, progress=progress)
@@ -810,19 +846,23 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
         del part
         data.release_cache(batch, adjust="hfq")
     usable = idx_by_code
+    _prog.finish()
 
     if not usable:
         raise RuntimeError("所选范围内没有可用数据，无法生成推荐")
-    if progress is not None:
-        progress(-1, len(codes))     # 哨兵：进入不可细分的策略计算阶段
 
+    # 阶段 2：计算策略信号（策略内部取数走本线程的取数接收器 → 报到本阶段）。
+    _prog.begin("strategy")
     ctx = base.StrategyContext(codes=list(usable.keys()), start=start, end=end, adjust="hfq")
     # 同回测：策略层跳过的标的必须显式回传（否则「少了谁」不可见）
     data.drain_skips()
+    _prev_sink = install_sink(_rtick)
     try:
         signals = base.run(strategy_id, ctx, params)
     finally:
+        remove_sink(_prev_sink)
         _collect_skips(errors)
+    _prog.finish()
     close_by_code = {c: _IdxOnly(ix) for c, ix in idx_by_code.items()}
     positions = base.signals_to_positions(signals, close_by_code)
     # 统一日期轴（各标的交易日的并集）：三档必须在**同一天**上比较 —— 见下方
@@ -907,12 +947,15 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
     if execution_date and str(execution_date)[:10] > price_end:
         price_end = str(execution_date)[:10]
 
+    # 阶段 3：取成交价（只取有仓位的票，通常百量级 → 很快）。
+    _prog.begin("price")
     hfq_bars = data.load_bars(need, start, price_end, fields=["close", "open"], adjust="hfq")
     try:
         raw_bars = data.load_bars(need, start, price_end, fields=["close", "open"], adjust="raw")
     except Exception:                            # noqa: BLE001 - 原始价拿不到就用复权价展示
         raw_bars = {}
     data.release_cache(need)      # 两种口径都取完即还回去，别把内存挂在 107 只上
+    _prog.finish()
 
     names = _load_names(need)
     # 组合权重口径：金额 = 目标资金 × 权重。**没有「资金带」**——
@@ -1197,25 +1240,20 @@ def start_reco_task(strategy_id: str, params: dict | None, codes: list[str],
             "strategy_name": name, "codes_count": len(codes or []),
             "started_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "finished_at": None, "elapsed": 0.0, "error": None,
+            # 阶段化进度复位（口径见 core/progress.py）
+            "stage": "pool", "stage_label": "准备股票池",
+            "stage_index": 1, "stage_count": len(RECO_STAGES),
+            "stage_done": 0, "stage_total": 0, "percent": 0.0,
         })
 
-    def _on_progress(done: int, total: int):
+    def _write_stage(state: dict):
         with _RECO_LOCK:
-            if done < 0:                 # 哨兵：进入不可细分的策略计算阶段
-                _RECO_TASK["phase"] = "running"
-                _RECO_TASK["done"] = _RECO_TASK["total"]
-            else:
-                _RECO_TASK["phase"] = "loading"
-                #⚠️ `done` / `total` 是**当前批次**的计数（`run_recommend` 分批
-                # 预检，第 21 项为了压内存峰值引入的），不是整个股票池的。
-                # 这里必须换算成全局进度，否则：
-                #   * 直接写 total 会把「总只数」改成「本批只数」——
-                #     1000 只的池会被显示成 500，进度条永远到不了 100%；
-                #   * 直接写 done 会让进度在批与批之间**倒退**。
-                # 已完成的批数 = 总数 - 本批总数，本批已完成 done。
-                overall = _RECO_TASK["total"]
-                left = max(0, int(total) - int(done))
-                _RECO_TASK["done"] = max(0, min(overall, overall - left))
+            _RECO_TASK.update(state)
+            _RECO_TASK["phase"] = ("loading" if state.get("stage") in ("pool", "prepare", "price")
+                                     else "running")
+            _legacy_done(_RECO_TASK, state)
+
+    _prog = StageProgress(RECO_STAGES, emit=_write_stage)
 
     def _work():
         global _RECO_CTRL
@@ -1249,7 +1287,7 @@ def start_reco_task(strategy_id: str, params: dict | None, codes: list[str],
             try:
                 out = run_recommend(strategy_id, params, codes, start, end,
                                    initial_capital, commission,
-                                   progress=_on_progress,
+                                   progress=_prog,
                                    execution_date=execution_date,
                                    signal_date=signal_date,
                                    position_cap=position_cap,
@@ -1267,6 +1305,7 @@ def start_reco_task(strategy_id: str, params: dict | None, codes: list[str],
             with _RECO_LOCK:
                 _RECO_TASK.update(
                     state="ready", phase="done", done=_RECO_TASK["total"],
+                    percent=100.0, stage="stats", stage_label="完成",
                     finished_at=dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     elapsed=round(time.time() - t0, 1), error=None)
         except Exception as exc:                # noqa: BLE001 - 后台线程要把错误带出去
@@ -1293,6 +1332,13 @@ _BT_TASK: dict = {
     "state": "idle",       # idle / running / ready / error
     "phase": "",           # loading（可细分）/ running（策略计算，不可细分）/ done
     "done": 0, "total": 0,
+    # 阶段化进度（口径见 core/progress.py）：
+    #   stage_label 给界面显示「现在在做什么」，percent 是**单调不减**的总体百分比
+    #   （只有任务真正结束才到 100%），stage_done/stage_total 是当前阶段的计数。
+    "stage": "", "stage_label": "",
+    "stage_index": 0, "stage_count": 0,
+    "stage_done": 0, "stage_total": 0,
+    "percent": 0.0,
     "strategy_id": "", "strategy_name": "", "codes_count": 0,
     "started_at": None, "finished_at": None, "elapsed": 0.0, "error": None,
 }
@@ -1447,17 +1493,24 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
             "strategy_name": name, "codes_count": len(codes or []),
             "started_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "finished_at": None, "elapsed": 0.0, "error": None,
+            # 阶段化进度复位（口径见 core/progress.py）
+            "stage": "pool", "stage_label": "准备股票池",
+            "stage_index": 1, "stage_count": len(BT_STAGES),
+            "stage_done": 0, "stage_total": 0, "percent": 0.0,
         })
 
-    def _on_progress(done: int, total: int):
+    # 阶段化进度：把「现在在做什么」+「总体百分比」写进任务状态。
+    # ⚠️ 口径见 core/progress.py：percent **单调不减**，且只有任务真正结束
+    #    才到 100%（以前 done/total 的分母换过三次基准 → 比例尺被重设、
+    #    值被钳回，就是用户看到的「进度条跳动」）。
+    def _write_stage(state: dict):
         with _BT_LOCK:
-            if done < 0:                 # 哨兵：进入不可细分的策略计算阶段
-                _BT_TASK["phase"] = "running"
-            else:
-                _BT_TASK["phase"] = "loading"
-                _BT_TASK["done"] = int(done)
-                if total:
-                    _BT_TASK["total"] = int(total)
+            _BT_TASK.update(state)
+            _BT_TASK["phase"] = ("loading" if state.get("stage") in ("pool", "prepare", "price", "abnormal")
+                                 else "running")
+            _legacy_done(_BT_TASK, state)
+
+    _prog = StageProgress(BT_STAGES, emit=_write_stage)
 
     def _work():
         global _BT_CTRL
@@ -1507,7 +1560,7 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
                                    abnormal_filter=abnormal_filter,
                                    max_buy_price=max_buy_price,
                                    scope_extra=scope_extra,
-                                   progress=_on_progress)
+                                   progress=_prog)
             except base.Cancelled:
                 # 用户主动停止：**不是错误**。用 paused/cancelled 状态，
                 # 界面上按中性提示显示，绝不弹红色报错或堆栈。
@@ -1529,6 +1582,7 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
                 out["report"] = {"saved": False, "path": None, "error": str(exc)}
             with _BT_LOCK:
                 _BT_TASK.update(state="ready", phase="done", done=_BT_TASK["total"],
+                                percent=100.0, stage="stats", stage_label="完成",
                                 finished_at=dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                                 elapsed=round(time.time() - t0, 1), error=None)
         except Exception as exc:                # noqa: BLE001 - 后台线程要把错误带出去

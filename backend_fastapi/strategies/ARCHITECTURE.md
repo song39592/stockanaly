@@ -8,7 +8,7 @@
 ```
   strategies/
     <id>.py        具体策略（如 macd.py），留在这一层，可任意新增
-    core/          基础执行框架（base/data/stats/backtest/registry），策略不应修改
+    core/          基础执行框架（base/data/stats/backtest/registry/progress），策略不应修改
     _validated.json 校验缓存（自动生成）
 ```
 具体策略导入框架一律走 `from .core import ...`。

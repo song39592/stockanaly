@@ -2340,12 +2340,18 @@ private void StRefreshCurStrategy()
             _stProgressText.ForeColor = err ? C.UpErr : _cSub;
         }
 
-        /// <summary>更新进度条 + 文案。</summary>
+        /// <summary>
+        /// 更新进度条 + 文案。
+        /// ⚠️ `Maximum` **只在变化时**重设：每次轮询都赋值会把比例尺重设、
+        /// `Value` 被钳回 —— 用户看到的就是「进度条跳动」。
+        /// </summary>
         private void StJobProgress(int done, int total, string text)
         {
             if (_stProgress == null) return;
-            _stProgress.Maximum = Math.Max(1, total);
-            _stProgress.Value = Math.Min(Math.Max(0, done), Math.Max(1, total));
+            int max = Math.Max(1, total);
+            if (_stProgress.Maximum != max) _stProgress.Maximum = max;
+            if (done > _stProgress.Value || max != 100)
+                _stProgress.Value = Math.Min(Math.Max(0, done), max);
             StJobText(text, false);
         }
 
@@ -2441,7 +2447,32 @@ private void StRefreshCurStrategy()
                 object pv = J.Get(st, "paused");
                 bool paused = pv is bool && (bool)pv;
                 StSetControlButtons(true, paused);
+                // ⚠️ 进度条只认后端的 `percent`（0~100，**单调不减**，口径见
+                //   backend_fastapi/strategies/core/progress.py）：一次回测要读盘 4 轮，
+                //   以前只有第 1 轮报进度 → 371 秒就冲到 100%，之后 700 多秒静默。
+                //   文案用 `stage_label` + 本阶段计数 `stage_done / stage_total`。
+                //   老后端（没有 percent 字段）退回 done/total 口径，不至于没进度。
+                object pvPercent = J.Get(st, "percent");
+                bool hasPercent = pvPercent != null && pvPercent is double && total >= 0;
+                double percent = J.NumAt(st, "percent");
+                string stageLabel = J.Str(J.Get(st, "stage_label"));
+                int stageDone = (int)J.NumAt(st, "stage_done");
+                int stageTotal = (int)J.NumAt(st, "stage_total");
+                string usedText = "已用 " + ((int)elapsed) + " 秒";
                 string text;
+                if (hasPercent)
+                {
+                    string head = string.IsNullOrEmpty(stageLabel)
+                        ? name : name + " · " + stageLabel;
+                    string overall = "总体 " + percent.ToString("F1") + "%";
+                    text = stageTotal > 0
+                        ? head + " " + stageDone + " / " + stageTotal + " 只（" + overall + "）· " + usedText
+                        : head + "（" + overall + "）· " + usedText;
+                    if (paused) text = "⏸ 已暂停 · " + text + " · 可点「继续」或「停止」";
+                    // 进度条固定 0~100：比例尺全程不变，后端 percent 单调 → 条不回缩
+                    StJobProgress((int)Math.Round(percent), 100, text);
+                    return;
+                }
                 if (phase == "loading")
                 {
                     // total 还是 0 = 正在解析股票池。这步可能**联网**（排除 ST 特征

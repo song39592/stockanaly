@@ -317,11 +317,13 @@ def do_backtest_start(req: BacktestRequest):
 
 @router.get("/backtest/progress")
 def do_backtest_progress():
-    """轮询回测进度：阶段 + 已测/总数 + 耗时。
+    """轮询回测进度：阶段 + 总体百分比 + 本阶段计数 + 耗时。
 
-    `phase=loading` 时 done/total 是**准确的已测只数**（取数逐票回调）；
-    `phase=running` 是策略计算阶段 —— 策略函数自己遍历标的、外部无法细分，
-    此时 done 保持 total，**不给假的百分比**。
+    权威口径是 `percent`（0~100，**单调不减**，只有任务结束才到 100）与
+    `stage` / `stage_label` / `stage_index` / `stage_count`；
+    `stage_done` / `stage_total` 是**当前阶段**的计数（不可细分阶段为 0/0）。
+    口径单一来源：`strategies/core/progress.py`。
+    旧字段 `done` 按总体百分比折算、`total` = 只数，仅为旧消费方保底。
     """
     return {"ok": True, "state": backtest.task_state()}
 
@@ -483,11 +485,10 @@ def do_recommend(req: BacktestRequest):
 
 @router.get("/recommend/progress")
 def do_recommend_progress():
-    """轮询推荐进度：阶段 + 已测/总数 + 耗时。
+    """轮询推荐进度：字段与 `/backtest/progress` 同一套（`percent` 为权威，单调不减）。
 
-    `phase=loading` 时 done/total 是**准确的已测只数**；`phase=running` 是策略
-    计算阶段（策略函数自己遍历标的、外部无法细分），此时 done 保持 total，
-    **不给假的百分比** —— 宁可停在 100% 也不要显示一个编出来的 63%。
+    推荐的阶段序列是 `progress.RECO_STAGES`（无「异动过滤」）；
+    「读取行情」按批进行，`stage_done / stage_total` 是**跨批累加**的计数。
     """
     return {"ok": True, "state": backtest.reco_task_state()}
 

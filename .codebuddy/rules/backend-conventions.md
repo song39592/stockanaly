@@ -44,6 +44,7 @@ enabled: true
 | 涨跌停 / 涨停开盘应对（三档） | `core/limit_price.py` | 撤单（策略主动放弃）与一字板买不进（物理约束）**分开归因**；禁止在策略层另写一份（调用点见 `project-structure.md` §四） |
 | 剔除是否真的生效（名单可用性） | `strategies/core/universe.py` | 勾了剔除但外部数据取不到 → **中止**（见下），并给 `pool_signature` 池子结果指纹 |
 | 名称名单 / 全市场代码表 | `core/price_store.py`（`stock_meta`） | 本地优先、取到就落盘（纪律见下） |
+| 回测进度口径（阶段 / 百分比） | `strategies/core/progress.py` | `percent` 单调不减、只有结束才到 100%；禁止另写一份 |
 
 **自检**：`cd backend_fastapi && python -m unittest test_conventions`
 （阈值唯一 / spec 唯一入口 / 分层不反向依赖 / 池子入口唯一）。

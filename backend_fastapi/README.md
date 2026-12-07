@@ -66,6 +66,16 @@ GET  /api/strategies/universe/summary → 回测范围预览（基池/剔除后�
                                        不会静默降级成「一只没剔」（见 universe.ScopeDataUnavailable）
 POST /api/strategies/backtest      → 回测结果（含 metrics / per_stock / **trades 逐笔成交明细** /
                                        trades_total / trades_truncated）
+GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/recommend/progress
+                                       → 推荐进度。两者同一套字段（口径单一来源：
+                                       strategies/core/progress.py）：`percent` 0~100
+                                       **单调不减**、任务结束才到 100；`stage` /
+                                       `stage_label` / `stage_index` / `stage_count`；
+                                       `stage_done` / `stage_total` = **当前阶段**计数
+                                       （不可细分阶段为 0/0）。旧字段 `done` 按总体
+                                       百分比折算，仅为旧消费方保底，别再用它算比例。
+                                       回测预检一次取齐标准列 → 策略取数命中缓存，
+                                       全市场少读一轮盘（实测约省 26%）。
                                        成交口径 v3（schema_version=3 / metrics.equity_model=
                                        weight_next_open_close_strict_fill）：信号在收盘算出，
                                        **下一交易日执行**；买入价=执行日未复权开盘价，
