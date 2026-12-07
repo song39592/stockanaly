@@ -66,11 +66,33 @@ GET  /api/strategies/universe/summary → 回测范围预览（基池/剔除后�
                                        不会静默降级成「一只没剔」（见 universe.ScopeDataUnavailable）
 POST /api/strategies/backtest      → 回测结果（含 metrics / per_stock / **trades 逐笔成交明细** /
                                        trades_total / trades_truncated）
+GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/recommend/progress
+                                       → 推荐进度。两者同一套字段（口径单一来源：
+                                       strategies/core/progress.py）：`percent` 0~100
+                                       **单调不减**、任务结束才到 100；`stage` /
+                                       `stage_label` / `stage_index` / `stage_count`；
+                                       `stage_done` / `stage_total` = **当前阶段**计数
+                                       （不可细分阶段为 0/0）。旧字段 `done` 按总体
+                                       百分比折算，仅为旧消费方保底，别再用它算比例。
+                                       回测预检一次取齐标准列 → 策略取数命中缓存，
+                                       全市场少读一轮盘（实测约省 26%）。
                                        成交口径 v3（schema_version=3 / metrics.equity_model=
                                        weight_next_open_close_strict_fill）：信号在收盘算出，
                                        **下一交易日执行**；买入价=执行日未复权开盘价，
                                        卖出价=执行日未复权收盘价，存量持仓吃收盘到收盘收益。
                                        ⚠️ v2（信号日收盘成交）报告与 v3 **不可直接对比**。
+                                       metrics.bankrupt = **这次回测爆仓了**（阈值截断**或**
+                                        净值真的跌到 ≤ 0，取较早的）——**无条件判定**，
+                                        与是否启用 ruin_threshold 无关。⚠️ 旧实现把检测
+                                        藏在 ruin_threshold is not None 里 → 默认不截断时
+                                        净值可跌到负数却仍报 bankrupt=false，与同报告的
+                                        equity 矛盾。前端据此判断「绩效数字能不能引用」。
+                                       metrics.bankrupt_truncated = 是否**因阈值**触发了清仓
+                                        冻结（行为）：false = 未启用截断、净值继续算下去
+                                        （此时该报告绩效数字同样不可横向对比，仅供失败诊断）。
+                                       逐笔理由（buy_reason / sell_reason）取自**信号日**
+                                        （common[t-1]），非执行日 —— 与
+                                        strategies/core/base.py 的 diff_trades 同口径。
                                        逐笔口径、两个上限与「为什么内联下发」详见
                                        strategies/ARCHITECTURE.md「逐笔明细的下发口径」
                                        scope.feasibility.build_failures = **建仓失败明细**

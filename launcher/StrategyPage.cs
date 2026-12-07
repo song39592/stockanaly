@@ -1028,18 +1028,37 @@ private void StRefreshCurStrategy()
                 StBuildFailItems(rScope), StSellDeferNotes(rScope));
             _stRecentStatus.Text = "完成（最近 " + (int)_stRecentDays.Value + " 个交易日）";
             _stRecentStatus.ForeColor = C.DownSoft;
-            // 破产截断：账户净值跌破阈值后强制空仓，结果里明确标出，避免被当成「正常回测」
+            // 破产标记：账户净值归零（或跌破阈值）→ 结果里明确标出，避免被当成「正常回测」。
+            string bkNote = StBankruptNote(metrics);
+            if (bkNote != null)
+            {
+                _stRecentStatus.Text = bkNote;
+                _stRecentStatus.ForeColor = C.UpErr;
+            }
+        }
+
+        /// <summary>爆仓提示文案；没爆仓返回 null（调用方据此决定要不要改状态行）。</summary>
+        /// <remarks>
+        /// ⚠️ bankrupt 只说明「爆仓了」，**不等于**「净值被冻结」：
+        ///   未勾选「破产截断」时（ruin_threshold 未传）引擎不冻结净值，曲线会继续算下去 →
+        ///   那条曲线的绩效数字**不可用于横向对比**，必须说清楚，否则用户会直接拿去比策略。
+        ///   所以这里必须读 bankrupt_truncated 才知道到底截断没截断，不能一律写「已截断」。
+        /// </remarks>
+        private static string StBankruptNote(Dictionary<string, object> metrics)
+        {
+            if (metrics == null) return null;
             bool bankrupt = false;
             object bk;
             if (metrics.TryGetValue("bankrupt", out bk) && bk is bool) bankrupt = (bool)bk;
-            if (bankrupt)
-            {
-                var bd = J.Get(metrics, "bankrupt_day");
-                var br = J.Get(metrics, "bankrupt_ratio");
-                _stRecentStatus.Text = "⚠ 账户于 " + J.StrOr(bd, "") + " 破产（净值 "
-                    + J.Pct100Plain(J.Num(br)) + "），后续交易日已截断";
-                _stRecentStatus.ForeColor = C.UpErr;
-            }
+            if (!bankrupt) return null;
+            bool truncated = false;
+            object tr;
+            if (metrics.TryGetValue("bankrupt_truncated", out tr) && tr is bool) truncated = (bool)tr;
+            var bd = J.Get(metrics, "bankrupt_day");
+            var br = J.Get(metrics, "bankrupt_ratio");
+            return "⚠ 账户于 " + J.StrOr(bd, "") + " 破产（净值 "
+                + J.Pct100Plain(J.Num(br)) + "），"
+                + (truncated ? "后续交易日已截断" : "**未启用截断，净值继续计算** —— 绩效数字不可用于横向对比");
         }
 
         // ---------------- ⑤ 单日策略 ----------------
@@ -2321,12 +2340,18 @@ private void StRefreshCurStrategy()
             _stProgressText.ForeColor = err ? C.UpErr : _cSub;
         }
 
-        /// <summary>更新进度条 + 文案。</summary>
+        /// <summary>
+        /// 更新进度条 + 文案。
+        /// ⚠️ `Maximum` **只在变化时**重设：每次轮询都赋值会把比例尺重设、
+        /// `Value` 被钳回 —— 用户看到的就是「进度条跳动」。
+        /// </summary>
         private void StJobProgress(int done, int total, string text)
         {
             if (_stProgress == null) return;
-            _stProgress.Maximum = Math.Max(1, total);
-            _stProgress.Value = Math.Min(Math.Max(0, done), Math.Max(1, total));
+            int max = Math.Max(1, total);
+            if (_stProgress.Maximum != max) _stProgress.Maximum = max;
+            if (done > _stProgress.Value || max != 100)
+                _stProgress.Value = Math.Min(Math.Max(0, done), max);
             StJobText(text, false);
         }
 
@@ -2422,7 +2447,32 @@ private void StRefreshCurStrategy()
                 object pv = J.Get(st, "paused");
                 bool paused = pv is bool && (bool)pv;
                 StSetControlButtons(true, paused);
+                // ⚠️ 进度条只认后端的 `percent`（0~100，**单调不减**，口径见
+                //   backend_fastapi/strategies/core/progress.py）：一次回测要读盘 4 轮，
+                //   以前只有第 1 轮报进度 → 371 秒就冲到 100%，之后 700 多秒静默。
+                //   文案用 `stage_label` + 本阶段计数 `stage_done / stage_total`。
+                //   老后端（没有 percent 字段）退回 done/total 口径，不至于没进度。
+                object pvPercent = J.Get(st, "percent");
+                bool hasPercent = pvPercent != null && pvPercent is double && total >= 0;
+                double percent = J.NumAt(st, "percent");
+                string stageLabel = J.Str(J.Get(st, "stage_label"));
+                int stageDone = (int)J.NumAt(st, "stage_done");
+                int stageTotal = (int)J.NumAt(st, "stage_total");
+                string usedText = "已用 " + ((int)elapsed) + " 秒";
                 string text;
+                if (hasPercent)
+                {
+                    string head = string.IsNullOrEmpty(stageLabel)
+                        ? name : name + " · " + stageLabel;
+                    string overall = "总体 " + percent.ToString("F1") + "%";
+                    text = stageTotal > 0
+                        ? head + " " + stageDone + " / " + stageTotal + " 只（" + overall + "）· " + usedText
+                        : head + "（" + overall + "）· " + usedText;
+                    if (paused) text = "⏸ 已暂停 · " + text + " · 可点「继续」或「停止」";
+                    // 进度条固定 0~100：比例尺全程不变，后端 percent 单调 → 条不回缩
+                    StJobProgress((int)Math.Round(percent), 100, text);
+                    return;
+                }
                 if (phase == "loading")
                 {
                     // total 还是 0 = 正在解析股票池。这步可能**联网**（排除 ST 特征
@@ -2625,6 +2675,16 @@ private void StRefreshCurStrategy()
                 int loCanceled = (int)StM(lo, "canceled_builds");
                 if (loCanceled > 0)
                     _stResultStatus.Text += " · 涨停开盘撤单 " + loCanceled + " 次";
+            }
+            // 爆仓提示（与「近期回测」区同一份文案，StBankruptNote）：
+            // ⚠️ 主结果页把总收益率/夏普/回撤做成卡片摆在最上面，爆仓 run 的
+            //   「总收益率 −797523%」看着像个正常数字 → 用户会直接拿去横向比策略。
+            //   这里必须把「爆仓了、绩效数字不可用于横向对比」喊出来。
+            string bkNote = StBankruptNote(metrics);
+            if (bkNote != null)
+            {
+                _stResultStatus.Text = bkNote;
+                _stResultStatus.ForeColor = C.UpErr;
             }
 
             // 指数曲线：拿起始资金（与组合同轴的基准），再叠加**当前下拉选的**那条指数。

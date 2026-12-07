@@ -61,7 +61,21 @@ import logutil
 
 logger = logutil.logger
 
-SCHEMA = "backtest-report/4"        # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕
+SCHEMA = "backtest-report/5"        # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日
+# ⚠️ 报告 schema 与 `metrics.schema_version` 是**两条独立的轴**，别混：
+#   · `metrics.schema_version` = **绩效数字的计算口径**（equity_model / 成交价模型）。
+#     改了它 → 净值/夏普/回撤的数值变 → 旧报告的绩效数字不可与新报告对比，必须 bump。
+#   · `SCHEMA`（本常量）= **报告文件的字段集合与字段语义**。
+#     改了它 → 报告里多了字段、或某字段的含义变了 → 落盘结构变了，bump 它。
+# 上次 bump 的先例：「买入价上限」新增字段（绩效数字口径未变）→ 只 bump SCHEMA（/3→/4），
+# `metrics.schema_version` 保持 3。本次的破产标记修正属于同一类 → 只 bump SCHEMA。
+# ⚠️ 本次**不动** `metrics.schema_version` 的理由（已逐项核对）：
+#   净值曲线、逐笔 pnl、total_return / 夏普 / 回撤 / 换手 **逐位不变**
+#   （`bankrupt_idx` 的截断逻辑一字未改，只并行新增了「净值首次归零」的观察量）；
+#   变的是 `bankrupt` 的**语义**、新增 `bankrupt_truncated*` 两个字段、
+#   以及逐笔理由的**归属日期**（执行日 → 信号日）。
+#   → 旧报告的**绩效数字仍然可比**；但旧报告的 `bankrupt` 字段**语义不同**
+#     （旧 = 「是否触发阈值截断」，新 = 「是否爆仓」），跨版本读这个字段要当心。
 INDEX_NAME = "index.json"
 MAX_PER_STOCK = 500          # 逐票汇总：降序头部 N + 尾部 N 各取 N 条（**双向**）
 MAX_TRADES = 20000           # 逐笔明细最多记多少笔（超出截断并标注 trades_truncated）
@@ -191,6 +205,15 @@ def _summarize(report: dict) -> dict:
         "turnover_annual": _num(metrics.get("turnover_annual")),
         "avg_positions": _num(metrics.get("avg_positions")),
         "num_trades": _num(metrics.get("num_trades_eff")),
+        # ---- 爆仓标记（schema/5 新增）----
+        # ⚠️ 必须进索引：横向对比时，爆仓报告的 total_return 是**负数以上**的怪值
+        #   （实测 -797523%），光看收益数字根本看不出「这数字不能用」。
+        #   索引是筛选入口 —— 这里标出来，读者一眼就知道哪几份要剔出绩效表。
+        #   bankrupt_truncated 区分「因阈值冻结（后续不可实现）」与「未启用截断、
+        #   净值继续算下去」——两者的绩效数字**都不可引用**，但成因不同。
+        "bankrupt": metrics.get("bankrupt"),
+        "bankrupt_truncated": metrics.get("bankrupt_truncated"),
+        "bankrupt_day": metrics.get("bankrupt_day"),
         "schema_version": metrics.get("schema_version"),
     }
 

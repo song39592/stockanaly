@@ -34,6 +34,9 @@ import price_store
 from core import db as _core_db
 from core.bars_schema import STANDARD_BAR_COLUMNS, adjust_price_scaled_columns
 
+# 取数进度接收器（模块级「当前线程的接收器」，与 runcontrol.install_control 同一模式）。
+from .progress import current_sink
+
 # 只取异常类型（运行控制住在独立模块，避免数据层反向依赖契约层 base）
 from .runcontrol import Cancelled, checkpoint
 
@@ -49,7 +52,19 @@ _BAR_COLUMNS = STANDARD_BAR_COLUMNS
 _MIN_ROWS = 2          # 少于 2 根无法算信号 / 回测，视为数据不足
 
 
-# (code, start, end, adjust) -> DataFrame | None（逐标的缓存全量 OHLCV）
+# (code, start, end, adjust) -> DataFrame | None
+#   值 = 该口径下**已取到的列的并集**（None = 这只票在这个区间确实没有数据）。
+#
+# ⚠️ 键里**不含 fields**：同一只票在同一区间 + 同一复权口径下，
+#    不该因为「要的列不同」而重复读盘。
+#    实测（全市场 3936 只 × 725 交易日，2026-12-07）：
+#    回测要读盘 4 轮，其中「预检取 close,open」与「策略自己取
+#    close,volume,amount」读的是**同一批行**（同 code/区间/hfq），
+#    却各读一次盘 → 白花 293 秒（占全流程 26%）。
+#    现在按「列的并集」取一次即可命中，省掉一整轮读盘。
+#
+# ⚠️ 命中条件是「**所需列 ⊆ 已缓存列**」，不是「键相同」：
+#    少一列就必须补读，否则会把缺列的表交给调用方 —— 那是静默的错数据。
 _PER_CACHE: dict = {}
 
 
@@ -58,17 +73,22 @@ _IO_WORKERS = 6   # 并行读库线程数：SQLite WAL + 每线程独立连接�
 
 def load_bars(codes, start: str | None = None, end: str | None = None,
               fields: list[str] | None = None, adjust: str = "hfq",
-              progress=None) -> dict[str, pd.DataFrame]:
+              progress=None, full: bool = False) -> dict[str, pd.DataFrame]:
     """批量取数：返回 {code: DataFrame[fields]}（只含成功加载的标的）。
 
     参数：
       codes  单只字符串或列表，自动归一化、去空白。
-      fields 需要的列，如 ["close"] / ["close","volume"]；None 取全部
-             open/high/low/close/volume。不存在的列会被忽略。
+      fields 需要的列，如 ["close"] / ["close","volume"]；None 取全部标准列。
+             不存在的列会被忽略（标准列之外的列，如 turnover，取不到）。
+      full   True = 取数时按**标准列全集**取（open/high/low/close/volume/amount），
+             但返回给调用方的仍然只有 `fields` 指定的列。
+             用途：回测「预检」阶段把策略随后要用的列一次取齐，
+             策略自己取数时直接命中缓存 → 少一整轮读盘（实测省 293 秒）。
       start/end/adjust 与 indicators.data.get_ohlcv 一致。
 
-    缓存：每个 (code, start, end, adjust) 只取一次，按 fields 切片返回，
-          因此同一标的不同字段的多次请求零额外 I/O。
+    缓存：按 (code, start, end, adjust) 逐标的缓存**已取到的列的并集** ——
+    「回测预检」「策略拉数」「统计拉数」多次调用（即使字段不同、code 集合不同）
+    都只触发一次真实取数，不会重复读库/读文件。
     """
     if isinstance(codes, str):
         codes = [codes]
@@ -77,19 +97,29 @@ def load_bars(codes, start: str | None = None, end: str | None = None,
         return {}
 
     cols = [c for c in (fields or []) if c]
+    # 交付列 = 请求列 ∩ 标准列（标准列之外的列取不到，历史行为一致）。
+    want = [c for c in cols if c in _BAR_COLUMNS] if cols else list(_BAR_COLUMNS)
+    # 取数列 = 交付列 ∪（full 时的标准列全集）。
+    fetch_extra = list(_BAR_COLUMNS) if full else []
     out: dict[str, pd.DataFrame] = {}
 
-    # 只取未命中的：全量回测（5000+ 只）冷缓存时串行读库要几分钟，
-    # 这里用线程池并行读——db.connect 每次新建独立 SQLite 连接（WAL），
-    # 线程间无共享连接，安全。命中缓存的直接用，不进线程池。
-    def _fetch(code: str):
+    # ⚠️ 缓存值有**三种**含义，不能混：
+    #   · DataFrame —— 取到的数据（列 = 该口径下已取到的列的并集）；
+    #   · None      —— 这只票在这个区间**确实没有数据**（读到空）→ 不再重读；
+    #   · _FAILED   —— **取数失败**（异常）→ **不缓存**，下次重试。
+    # 把「失败」当成「没有数据」缓存住 = 这只票在本进程里**永久消失**
+    # （一次偶发的 SQLite 锁 / 瞬时 IO 错误就能让一只票从回测池里静默消失，
+    #  且没有任何报错）—— 宁可多读一次盘，也不能把「不知道」记成「没有」。
+    _FAILED = object()
+
+    def _fetch(code: str, fetch_cols: list[str]):
         try:
             # 统一的 K 线出口（回测固定日线，原因见模块 docstring）。
-            # 第 22 项：`fields` 一路下推进去 —— 以前这里恒读全部列再切两次，
+            # `fetch_cols` 一路下推进去 —— 以前这里恒读全部列再切两次，
             # 而调用方几乎都只要 close 1 列（实测多读 14 列、pandas 多建十几次
             # 分配，是 load_bars 比底层 list_bars 慢 4 倍的主因）。
             d = kline_service.get_bars(code, start=start, end=end, adjust=adjust,
-                                       period="day", fields=cols or None)
+                                       period="day", fields=fetch_cols or None)
             if d is None or d.empty:
                 return None
             # 🔴 成交额按复权因子同步缩放，与 close 同口径。
@@ -111,27 +141,44 @@ def load_bars(codes, start: str | None = None, end: str | None = None,
             d.index = pd.Index([sys.intern(str(x)[:10]) for x in d.index])
             return d if len(d) >= _MIN_ROWS else None
         except Exception:                    # noqa: BLE001 - 单只失败不拖垮整批
-            return None
+            # ⚠️ 返回 _FAILED（**不是 None**）：None 的含义是「确实没有数据」。
+            #    把失败混进 None → 这只票被永久缓存成「没数据」→ 静默丢票。
+            return _FAILED
 
-    # ⚠️ 缓存键**必须包含 fields**（第 22 项）：`_PER_CACHE` 存的是已按列裁剪的
-    # DataFrame，若键里没有 fields，先取 `["close"]` 再取 `["close","volume"]`
-    # 会直接命中前者、拿到**缺 volume 的表**——而且不报错，是静默的错数据。
-    _fkey = tuple(cols)
-    missing = [(c, (c, start, end, adjust, _fkey)) for c in codes
-               if (c, start, end, adjust, _fkey) not in _PER_CACHE]
-    # 进度回调（第 18 项回测进度条）：`ex.map` 是**惰性**的、按提交顺序 yield，
-    # 所以每取完一只就报一次「已测/总数」，不用改线程池逻辑。
-    # 缓存命中的票瞬间完成（done 一次到位），故基数用 missing 而非全部 codes ——
-    # 否则冷热混跑时进度会「先跳一段再慢慢爬」。
-    total = len(missing)
+    # ---- 分流：命中缓存的直接用；未命中的按「已缓存列 ∪ 所需列」取一次 ----
+    # ⚠️ 进度口径：**分母固定为本次请求的只数**（不是「未命中缓存的只数」）。
+    #    旧实现用 missing 当分母 → 同一阶段里分母会变（缓存命中越多分母越小），
+    #    前端又按分母重设 Maximum → 比例尺被重设、值被钳回 = 用户看到的「跳动」。
+    #    现在分母恒为本次请求的只数，且**缓存命中也算已处理**（它们确实不用再读盘）。
+    #
+    # 进度回调来源：显式传入的 progress 优先；没有就用**本线程的取数接收器**
+    # （见 core/progress.py）—— 策略在自己的函数体里调 load_bars 时不传 progress，
+    # 那一轮取数此前完全隐形（实测 293 秒，占全流程 26%）。
+    cb = progress if progress is not None else current_sink()
+    total = len(codes)
     done = 0
+    pending: list[tuple[str, list[str]]] = []
+    empty: set[str] = set()
 
+    for code in codes:
+        key = (code, start, end, adjust)
+        if key not in _PER_CACHE:
+            pending.append((code, list(dict.fromkeys(want + fetch_extra))))
+            continue
+        cached = _PER_CACHE[key]
+        if cached is None:
+            empty.add(code)          # 这只票在这个区间确实没有数据（不再重读）
+            continue
+        have = list(cached.columns)
+        if set(want).issubset(have):
+            continue                 # 命中：零 I/O
+        pending.append((code, list(dict.fromkeys(have + want + fetch_extra))))
     def _tick():
         nonlocal done
         done += 1
-        if progress is not None:
+        if cb is not None:
             try:
-                progress(done, total)
+                cb(done, total)
             except Cancelled:
                 # ⚠️ **必须放行**：下面那个 `except Exception: pass` 本身是对的
                 #   （进度回调不该让取数失败），但它会连「用户点了停止」一起吃掉 ——
@@ -141,21 +188,40 @@ def load_bars(codes, start: str | None = None, end: str | None = None,
             except Exception:            # 进度回调不该影响取数
                 pass
 
-    if len(missing) > 1:
+    def _store(code: str, df):
+        """把取数结果写进缓存。
+
+        ⚠️ **失败不入缓存**（`_FAILED`）：失败 = 「这次没取到」，不是「没有数据」。
+        入缓存会让这只票在本进程里永久消失（跨任务也救不回来），
+        而取数失败通常是偶发的（SQLite 锁 / 瞬时 IO 错误）→ 下次重试就能拿到。
+        「确实没有数据」（读到空）才缓存 None。
+        """
+        if df is _FAILED:
+            return
+        _PER_CACHE[(code, start, end, adjust)] = df
+
+    # 命中缓存 / 确认无数据的票：也算「已处理」（不用再读盘）。
+    for _ in range(total - len(pending)):
+        _tick()
+
+    if len(pending) > 1:
         with ThreadPoolExecutor(max_workers=_IO_WORKERS) as ex:
-            for (code, key), df in zip(missing, ex.map(_fetch, [m[0] for m in missing])):
-                _PER_CACHE[key] = df
+            for (code, fetch_cols), df in zip(
+                    pending, ex.map(lambda item: _fetch(item[0], item[1]), pending)):
+                _store(code, df)
                 _tick()
-    elif missing:
-        code, key = missing[0]
-        _PER_CACHE[key] = _fetch(code)
+    elif pending:
+        code, fetch_cols = pending[0]
+        _store(code, _fetch(code, fetch_cols))
         _tick()
 
     for code in codes:
-        df = _PER_CACHE.get((code, start, end, adjust, _fkey))
+        if code in empty:
+            continue
+        df = _PER_CACHE.get((code, start, end, adjust))
         if df is None:
             continue
-        # `_fetch` 已按 cols 裁剪过，这里只需保证调用方拿到的列齐全
+        # 交付给调用方的表**只含它要的列**（缓存里存的列更多，调用方看不见）。
         out[code] = df[[c for c in cols if c in df.columns]] if cols else df
     return out
 
@@ -783,7 +849,7 @@ def survivorship_note(universe_mode: str, n_codes: int) -> str:
 
 
 def load_bars_raw_for(codes, start: str | None = None,
-                      end: str | None = None) -> dict[str, pd.DataFrame]:
+                      end: str | None = None, progress=None) -> dict[str, pd.DataFrame]:
     """取**未复权** OHLCV，供统计层做「整手 / 涨跌停 / 停牌」可行性判定。
 
     ⚠️ 必须用 raw：涨跌停是真实市场规则，作用于原始价；hfq 会平滑除权跳空，
@@ -799,11 +865,12 @@ def load_bars_raw_for(codes, start: str | None = None,
     #    （keep / cancel / reseal 三档，见 core/limit_price.py）要判开盘是否封在涨停价。
     #    多一列的代价：raw 取数本来就只取权重变动过的票（百量级），可忽略。
     return load_bars(codes, start, end,
-                     fields=["open", "high", "low", "close", "volume"], adjust="raw")
+                     fields=["open", "high", "low", "close", "volume"], adjust="raw",
+                     progress=progress)
 
 
 def load_abnormal_for(codes, start: str, end: str,
-                      filters) -> dict[str, pd.DataFrame]:
+                      filters, progress=None) -> dict[str, pd.DataFrame]:
     """回测「买入时滤除异动」的逐日状态（**独立预热，不改策略输入区间**）。
 
     为什么独立取数：异动判定要往前看 3 日 / 严重异动 30 日，若直接把
@@ -846,8 +913,12 @@ def load_abnormal_for(codes, start: str, end: str,
             idx_series[b] = f["close"].astype(float)
 
     # 个股 hfq close + raw 换手率（库里 turnover 列优先，缺的用 volume/股本补）
-    hfq = load_bars(codes, warm_start, end, fields=["close"], adjust="hfq")
-    raw = load_bars(codes, warm_start, end, fields=["volume", "turnover"], adjust="raw")
+    # ⚠️ 这两轮取数的**区间与口径都不同**（预热 31 根 / raw），
+    #    与前面几轮的缓存**不共享**（缓存键含 start/end/adjust）→ 各自一轮。
+    hfq = load_bars(codes, warm_start, end, fields=["close"], adjust="hfq",
+                    progress=progress)
+    raw = load_bars(codes, warm_start, end, fields=["volume", "turnover"], adjust="raw",
+                    progress=progress)
     shares = price_store.float_shares_all(list(codes), in_range[-1])
     names, _ = price_store.stock_names()
 

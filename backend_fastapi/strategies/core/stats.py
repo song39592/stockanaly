@@ -50,6 +50,16 @@
       "trades": [ {...逐笔明细...} ],                # 全量逐笔（编排层裁剪后进响应 / 落报告）
       "flags": [str, ...],                          # 空值/降级原因，永不静默
     }
+
+【爆仓标记：两个字段，别混】
+    `metrics.bankrupt` = **这次回测爆仓了**（阈值截断 **或** 净值真的跌到 ≤ 0，取较早的）。
+        无条件判定 —— 与 `ruin_threshold` 是否设置**无关**。
+        旧写法把检测藏在 `ruin_threshold is not None` 里 → 默认 None（不截断）时
+        净值能一路跌到 -141 万，`bankrupt` 却仍写 false，与同报告的 equity 直接矛盾。
+    `metrics.bankrupt_truncated` = 是否**因阈值触发**了清仓冻结（**行为**）。
+        未勾选「破产截断」时为 false：此时引擎**不冻结**净值，曲线继续算下去，
+        但它已经是「爆仓路径」→ 该报告的绩效数字**不可用于横向对比**。
+    两者分工：`bankrupt` 说「爆了没」（事实），`bankrupt_truncated` 说「截了没」（行为）。
 """
 from __future__ import annotations
 
@@ -79,6 +89,16 @@ from formulas.market import equal_weight_returns
 
 # v3：执行口径从「信号日收盘成交」改为「信号日次日开盘买入 / 次日收盘卖出」。
 # 旧报告与新报告不可直接对比，必须靠 schema_version 显式挡住。
+#
+# ⚠️ **本常量只管「绩效数字的计算口径」**（equity_model / 成交价模型），
+#    不管「报告里有哪些字段、某字段什么含义」—— 那是报告 schema
+#    （`strategies/report.py::SCHEMA`）的事，两条独立的轴，别混。
+#    判据：**净值曲线与绩效数字变了才 bump 本常量**。
+#    2026-12-07 修破产标记与逐笔归因时**没有** bump —— 逐项核对过：
+#    净值循环（nav[t] / ret[t] / gross / wp / wt）一行未动，只并行新增了
+#    「净值首次归零」的观察量 → total_return / 夏普 / 回撤 / 换手**逐位不变**
+#    → 旧报告的绩效数字仍然可比，改动的是 `bankrupt` 的语义与逐笔理由的归属日期。
+#    报告结构变了（新增 bankrupt_truncated* 两个字段）→ bump 报告 SCHEMA（/4→/5）。
 SCHEMA_VERSION = 3
 EXECUTION_MODEL = "weight_next_open_close_strict_fill"
 _TRADING_DAYS = 252.0      # 年化折算：固定日线，见模块 docstring
@@ -702,6 +722,15 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     # 「破产」截断：组合净值跌破 ruin_threshold × 初始资金（None=不截断；0.0=归零即断）
     # 时清掉所有持仓，其后交易日强制空仓、净值冻结；逐笔明细（用 W/dw_all）也随之截断。
     bankrupt_idx = -1
+    # ⚠️ **「标记」与「截断」是两件事，不能共用一个门控**（这是实测出来的坑）：
+    #   截断 = 行为（要不要清仓冻结）→ 由 ruin_threshold 控制，None = 不截断（现状口径）；
+    #   标记 = 事实（净值有没有变负）→ **必须无条件判定**。
+    # 旧写法把检测放在 `ruin_threshold is not None` 里面 → 默认 None（不截断）时
+    # 净值可以一路跌到 -141 万，`bankrupt` 却仍写 false，与同报告的 equity 直接矛盾
+    # （实测 YHDNS 12/7 报告：equity 末值 -797523，metrics.bankrupt=false）。
+    # 报告读者据此判断「这份报告的绩效数字能不能引用」—— 标记错了，结论就错了。
+    # 所以这里**独立**记录「净值首次跌破 0 的那一天」，与截断开关无关。
+    nav_zero_idx = -1
 
     for t in range(T):
         if bankrupt_idx >= 0:
@@ -750,11 +779,16 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
 
         ret[t] = gross - (cost / nav_prev if nav_prev > 0 else 0.0)
         nav[t] = nav_pre_cost - cost
-        # 破产检测：仅未破产时判一次；nav[t] 已含当日（破产当天仍是原持仓）
+        # 破产检测（截断）：仅未破产时判一次；nav[t] 已含当日（破产当天仍是原持仓）
         if bankrupt_idx < 0 and ruin_threshold is not None:
             _limit = initial_capital * ruin_threshold
             if nav[t] <= _limit:
                 bankrupt_idx = t
+        # 破产标记（事实）：净值首次跌破 0 —— **无条件判定**，与 ruin_threshold 无关。
+        # ⚠️ 必须与上面的截断检测**分开**：ruin_threshold=None 时不截断（净值继续算），
+        #    但净值已经变负这件事本身必须被如实标记出来。
+        if nav_zero_idx < 0 and nav[t] <= 0:
+            nav_zero_idx = t
 
     ret_s = pd.Series(ret, index=common)
     nav_s = pd.Series(nav, index=common)
@@ -799,13 +833,29 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             f"年换手 {np.mean(turnover) * _TRADING_DAYS:.0f} 倍 × 费率 ≈ "
             f"{(0.0003 + 0.001 + 0.0005) * 100:.2f}%/单位换手，成本会吃光净值。"
             f"请调大调仓间隔或降低 top_n，或用 min_commission=0 做研究口径对照。")
+    # ⚠️ 两条 flag 分工明确，不能互相重复：
+    #   bankruptcy  = **行为**：因阈值触发而清仓冻结（净值曲线在那里停住）；
+    #   nav_negative = **事实**：净值真的跌到 ≤ 0（阈值 > 0 时冻结在阈值之上，
+    #                 这条不会出现；threshold=0.0 时两条指同一天 → 只报一条）。
+    #   nav_negative 必须**单独喊出来**，哪怕没有启用截断（ruin_threshold=None）：
+    #   报告里 equity 已经变成负数，而 metrics.bankrupt 仍写 false 的话，
+    #   读者无从判断这份报告的绩效数字（夏普/回撤/总收益）还能不能引用 ——
+    #   净值转负之后的曲线是「爆仓路径」，其绩效数字一律不可用于横向对比。
     if bankrupt_idx >= 0:
         _n_after = T - bankrupt_idx - 1
         flags.append(
             f"bankruptcy: 组合净值于 {common[bankrupt_idx]} 跌破阈值"
             f"（{nav[bankrupt_idx] / initial_capital:.1%} of 初始资金），"
             f"其后 {_n_after} 个交易日强制空仓、净值冻结。"
-            f"阈值由请求参数 ruin_threshold 控制（默认 0.0=净值归零截断）。")
+            f"阈值由请求参数 ruin_threshold 控制（None=不截断；0.0=净值归零即断）。")
+    elif nav_zero_idx >= 0:
+        flags.append(
+            f"nav_negative: 组合净值于 {common[nav_zero_idx]} 跌破 0"
+            f"（{nav[nav_zero_idx] / initial_capital:.1%} of 初始资金）。"
+            f"本次**未启用破产截断**（ruin_threshold 未设置），故净值继续计算、"
+            f"其后走势不代表可实现的交易结果 —— "
+            f"**该报告的绩效数字（总收益/夏普/最大回撤等）不可用于横向对比**，"
+            f"仅可用于失败案例诊断。")
     # ⚠️ 年化：净值**可以合法地变成非正**（成本吃光净值时 nav 会跌破 0）。
     #   负底数的小数次幂在 Python 里返回 **complex**，json 序列化直接抛异常；
     #   而这类结果的含义本身也不成立（年化增长率对「已爆仓」的曲线无意义），
@@ -905,6 +955,13 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                     f"（调仓日未输出的 code 会被记为 0）。", RuntimeWarning, stacklevel=2)
             prev_n = cur_n
 
+    # ---- 爆仓点：阈值截断 与 净值归零 取**较早**的那个 ----
+    # 阈值 > 0 时截断必早于归零（净值被冻结在阈值之上，不会再跌）；
+    # 阈值 = 0 时两者同一天；未启用截断时只有归零这个来源。
+    broke_idx = bankrupt_idx if bankrupt_idx >= 0 else nav_zero_idx
+    if nav_zero_idx >= 0 and bankrupt_idx >= 0 and nav_zero_idx < bankrupt_idx:
+        broke_idx = nav_zero_idx
+
     metrics = {
         "schema_version": SCHEMA_VERSION,
         # 口径标识：信号日次日开盘买 / 次日收盘卖 + 一字板买不进即空仓 /
@@ -924,11 +981,25 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         "avg_positions": avg_positions,
         "max_positions": int(np.max(n_pos)) if T else 0,
         "trading_days": T,
-        "bankrupt": bankrupt_idx >= 0,
-        "bankrupt_day": (common[bankrupt_idx] if bankrupt_idx >= 0 else None),
-        "bankrupt_nav": (float(nav[bankrupt_idx]) if bankrupt_idx >= 0 else None),
-        "bankrupt_ratio": (float(nav[bankrupt_idx] / initial_capital)
-                           if bankrupt_idx >= 0 and initial_capital > 0 else None),
+        # ⚠️ `bankrupt` = **这次回测爆仓了**（两种来源取其一，取较早的）：
+        #   ① 阈值截断：nav 跌破 ruin_threshold×初始资金 → 被强制清仓冻结；
+        #   ② 净值归零：nav ≤ 0（未启用截断时也会发生，净值会继续算下去）。
+        #   两者对「绩效数字还能不能引用」的结论一致：都不能引用 → 统一标 true。
+        #   ⚠️ 不能只看 ②：ruin_threshold=0.5 这类「提前截断」会让净值冻结在 50%、
+        #      永远不归零，只看 ② 会把明明被强制平仓的 run 标成 false（回归）。
+        #      也不能只看 ①：默认 None（不截断）时净值能一路跌到 -141 万，
+        #      而旧写法把检测藏在 `ruin_threshold is not None` 里 → 写 false，
+        #      与同报告的 equity 直接矛盾（实测 YHDNS 12/7：equity 末值 -797523，
+        #      metrics.bankrupt=false）。报告读者靠这个字段判断绩效能不能引用，
+        #      标记错了结论就错了。
+        #   `bankrupt_truncated` = 是否**因阈值触发**了清仓冻结（行为，可与事实分开）。
+        "bankrupt": broke_idx >= 0,
+        "bankrupt_day": (common[broke_idx] if broke_idx >= 0 else None),
+        "bankrupt_nav": (float(nav[broke_idx]) if broke_idx >= 0 else None),
+        "bankrupt_ratio": (float(nav[broke_idx] / initial_capital)
+                           if broke_idx >= 0 and initial_capital > 0 else None),
+        "bankrupt_truncated": bankrupt_idx >= 0,
+        "bankrupt_truncated_day": (common[bankrupt_idx] if bankrupt_idx >= 0 else None),
         "turnover_annual": float(np.mean(turnover) * _TRADING_DAYS),
         # ---- 成本画像：净值被成本吃光时，用户要能一眼看出是哪一项吃的 ----
         # 实测：日频调仓 top_n=20 的 MACD 年换手 139 倍，仅成本一年就吃掉约 32%，
@@ -1145,8 +1216,18 @@ def _build_trades(codes, common, W, dw_all, amt_all, nav, raw_by_code,
                     max(amt * commission, min_commission) if min_commission > 0
                     else amt * commission)
                 if not cur["buy_reason"]:
+                    # ⚠️ 查表键必须是**信号日**（common[t-1]），不是执行日（common[t]）。
+                    #   理由索引 _TRADE_REASONS 由 base.signal_meta_index 建立，键是
+                    #   **信号发出日**（s.time）；而这里的 t 是**执行日**——
+                    #   compute() 已把目标权重整体右移一格（W[t] = W_sig[t-1]，
+                    #   信号日 t-1 的权重在执行日 t 生效）。
+                    #   旧写法按执行日查 → 整体错位一天：拿到的其实是**次日**才执行的
+                    #   那个信号的理由。实测 YHDNS 12/7 报告里 51390 笔成交中，
+                    #   7540 笔「买入」挂着"跌出目标组合"、3622 笔「卖出」挂着"上穿阈值"
+                    #   —— 买入卖出理由互串，正是这个错位的产物。
+                    #   口径与 base.diff_trades 一致（那边按信号日查），两处显示同一理由。
                     cur["buy_reason"], cur["buy_meta"] = _TRADE_REASONS.get(
-                        (code, common[t]), ("", {}))
+                        (code, common[t - 1]), ("", {}))
                 if px:
                     cur["buy_price"] = cur["buy_price"] or px
                 else:
@@ -1179,8 +1260,14 @@ def _build_trades(codes, common, W, dw_all, amt_all, nav, raw_by_code,
                 if float(w[t]) <= _EPS:
                     # 卖出来自「调仓日未输出」时索引查不到，用引擎合成的文案——
                     # 与 base.diff_trades 的口径保持一致，否则同一笔在两处显示不同理由。
+                    # ⚠️ 查表键同样是**信号日**（common[t-1]），与上面买入侧同一口径：
+                    #   执行日 t 生效的目标权重来自信号日 t-1（compute 里 W[t]=W_sig[t-1]），
+                    #   所以「为什么卖」的答案在 t-1 那天发出的信号里。
+                    #   策略显式发「清仓」信号 → 查到它；调仓日未输出该票 → 查不到 →
+                    #   落到 _SELL_BY_ABSENCE 兜底文案（说明是「不在目标组合里」而非
+                    #   某个具体信号）。
                     cur["sell_reason"], cur["sell_meta"] = _TRADE_REASONS.get(
-                        (code, common[t]), (_SELL_BY_ABSENCE, {}))
+                        (code, common[t - 1]), (_SELL_BY_ABSENCE, {}))
                     _close(t)
 
         _close(None)                          # 区间结束仍未平 → mark-to-market
