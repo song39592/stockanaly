@@ -17,7 +17,7 @@ enabled: true
 - ⚠️ **不要把共用内核塞进语义专属包**（如 `chipformulas/core/`）——
   那会让「非筹码的东西住在筹码包里」变成默认惯例，下一个新增的人照抄。
 - ⚠️ 顶层那些转发壳（`config.py` / `db.py` / `price_store.py` …）是**旧 import 路径的别名**，
-  **不是实现**：用 `sys.modules` 别名而非 `import *` 是必须的
+  **不是实现**（见 `project-structure.md` §二）：用 `sys.modules` 别名而非 `import *` 是必须的
   （私有名不会被 `import *` 导出，且 `patch.object` 打在副本上会**补丁静默失效**）。
 
 ## 二、插件包（指标 / 策略 / 筹码公式）
@@ -38,12 +38,12 @@ enabled: true
 
 | 口径 | 唯一权威 | 备注 |
 |---|---|---|
-| 范围口径（板块 / ST / 上市日 / 市值 / 判定基准日） | `strategies/core/universe.py` | spec 构造走 `universe.spec_from_request`；改口径的允许改动面 = 该文件（+ 需要新取数能力时的 `strategies/core/data.py`），前端不用动；报告也不用手改（口径版本自动带，见下） |
-| 指标 / 策略共用的纯计算 | `formulas/` | 禁止在策略里把指标算法重写一遍 |
+| 范围口径（板块 / ST / 上市日 / 市值 / 判定基准日） | `strategies/core/universe.py` | spec 构造走 `universe.spec_from_request`；改口径的允许改动面 = 该文件（+ 新取数能力时的 `strategies/core/data.py`），前端与报告都不用手改（口径版本自动带，见下） |
+| 指标 / 策略共用的纯计算 | `formulas/` | 禁止在策略里把指标算法重写一遍（见 §一） |
 | 日线标准列 / 复权缩放 | `core/bars_schema.py` | 新增量纲为「价」的列必须同时进 `PRICE_SCALED_COLUMNS` |
-| 涨跌停 / 涨停开盘应对（三档） | `core/limit_price.py` | 回测范围页选、**全局生效**；撤单（策略主动放弃）与一字板买不进（物理约束）**分开归因**，禁止在策略层另写一份 |
+| 涨跌停 / 涨停开盘应对（三档） | `core/limit_price.py` | 撤单（策略主动放弃）与一字板买不进（物理约束）**分开归因**；禁止在策略层另写一份（调用点见 `project-structure.md` §四） |
 | 剔除是否真的生效（名单可用性） | `strategies/core/universe.py` | 勾了剔除但外部数据取不到 → **中止**（见下），并给 `pool_signature` 池子结果指纹 |
-| 名称名单 / 全市场代码表 | `core/price_store.py`（`stock_meta`） | 本地优先、零网络；**联网取到必须落盘**（`upsert_stock_names`）；刷新是**显式动作**（每日调度 / `POST /api/stock/meta/refresh`）；清单与名称**同一份**，不再各存一份副本 |
+| 名称名单 / 全市场代码表 | `core/price_store.py`（`stock_meta`） | 本地优先、取到就落盘（纪律见下） |
 
 **自检**：`cd backend_fastapi && python -m unittest test_conventions`
 （阈值唯一 / spec 唯一入口 / 分层不反向依赖 / 池子入口唯一）。
@@ -99,5 +99,5 @@ enabled: true
 
 - 目录地图 / 路由前缀 / 单一来源全表 → `project-structure.md`
 - 实现方式的选择优先级 / 抽象判据 → `engineering-standards.md`
-- 回测 / 策略比对的可信度纪律（三道闸 + 两个必做对照）→ `backtest-credibility.md`
+- 回测实验纪律（三道闸 + 两个必做对照）→ `data-analysis.md`；读已落盘报告 → `report-analysis.md`
 - 接口字段变更必须同步前端消费端 → `docs-sync.md` 触发矩阵

@@ -34,9 +34,8 @@ cmd.exe 解析 .bat 有三个「换个设备就炸」的坑：
 PowerShell 有一批**只读**变量：`$HOME`、`$PID`、`$ERROR` 等，赋值会直接报
 “Cannot overwrite variable … because it is read-only or constant”。
 
-- 踩过的坑：脚本里用 `$home` 存「venv 底座 Python 路径」→ 赋值失败 →
-  可移植性判定恒为「来自别的电脑」→ **误删了正在使用的虚拟环境**（要重建 venv +
-  重装依赖才能恢复）。
+- 踩过的坑：用 `$home` 存「venv 底座 Python 路径」→ 赋值失败 → 可移植性判定恒为「来自别的电脑」
+  → **误删了正在使用的虚拟环境**（要重建 venv + 重装依赖才能恢复）。
 - 规矩：局部变量用业务化名字（`$basePy`、`$venvRoot`、`$reqFile`、`$dshDir`），
   不要用 `$home` / `$pid` / `$error` / `$args` 这类名字。
 
