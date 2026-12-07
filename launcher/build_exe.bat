@@ -55,7 +55,6 @@ echo 正在编译原生窗口程序...
   "%~dp0KLineChart.cs" ^
   "%~dp0GridKit.cs" ^
   "%~dp0UserSettings.cs" ^
-  "%~dp0ChipRankPage.cs" ^
   "%~dp0RpsPoolPage.cs" ^
   "%~dp0DownloadPage.cs" ^
   "%~dp0StrategyPage.cs" ^

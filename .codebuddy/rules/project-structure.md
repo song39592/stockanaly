@@ -25,11 +25,11 @@ enabled: true
 ## 二、目录地图
 
 ```
-launcher/              37 个 .cs → 一个 exe（stockpool.exe）
+launcher/              36 个 .cs → 一个 exe（stockpool.exe）
   StockPoolLauncher.cs   主窗体 partial class MainForm + Program / ServiceItem / WebWindow / Win32
   StockPage*.cs          个股页及 8 个分部（Kline/Index/Profile/Records/Valuation/Saolei/AI/Overlays）
   MarketPage / ValuationPage / DownloadPage / MentorLabPage / RedBullPage / RpsPoolPage
-  ChipPanel / ChipRankPage / IndicatorIndexPage / StrategyPage(+Bench)
+  ChipPanel / IndicatorIndexPage / StrategyPage(+Bench)
   公共件：Http.cs / J.cs / Palette.cs / UiKit.cs / AsyncKit.cs / Cards.cs / GridKit.cs
           / ChartKit.cs / KLineChart.cs / BootOverlay.cs / SubTabStrip.cs / QuickSearch.cs
           / UserSettings.cs + 数值控件 3 件（WheelKit / WheelRoller / WheelSlider）
