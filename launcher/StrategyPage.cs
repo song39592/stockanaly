@@ -1028,18 +1028,37 @@ private void StRefreshCurStrategy()
                 StBuildFailItems(rScope), StSellDeferNotes(rScope));
             _stRecentStatus.Text = "完成（最近 " + (int)_stRecentDays.Value + " 个交易日）";
             _stRecentStatus.ForeColor = C.DownSoft;
-            // 破产截断：账户净值跌破阈值后强制空仓，结果里明确标出，避免被当成「正常回测」
+            // 破产标记：账户净值归零（或跌破阈值）→ 结果里明确标出，避免被当成「正常回测」。
+            string bkNote = StBankruptNote(metrics);
+            if (bkNote != null)
+            {
+                _stRecentStatus.Text = bkNote;
+                _stRecentStatus.ForeColor = C.UpErr;
+            }
+        }
+
+        /// <summary>爆仓提示文案；没爆仓返回 null（调用方据此决定要不要改状态行）。</summary>
+        /// <remarks>
+        /// ⚠️ bankrupt 只说明「爆仓了」，**不等于**「净值被冻结」：
+        ///   未勾选「破产截断」时（ruin_threshold 未传）引擎不冻结净值，曲线会继续算下去 →
+        ///   那条曲线的绩效数字**不可用于横向对比**，必须说清楚，否则用户会直接拿去比策略。
+        ///   所以这里必须读 bankrupt_truncated 才知道到底截断没截断，不能一律写「已截断」。
+        /// </remarks>
+        private static string StBankruptNote(Dictionary<string, object> metrics)
+        {
+            if (metrics == null) return null;
             bool bankrupt = false;
             object bk;
             if (metrics.TryGetValue("bankrupt", out bk) && bk is bool) bankrupt = (bool)bk;
-            if (bankrupt)
-            {
-                var bd = J.Get(metrics, "bankrupt_day");
-                var br = J.Get(metrics, "bankrupt_ratio");
-                _stRecentStatus.Text = "⚠ 账户于 " + J.StrOr(bd, "") + " 破产（净值 "
-                    + J.Pct100Plain(J.Num(br)) + "），后续交易日已截断";
-                _stRecentStatus.ForeColor = C.UpErr;
-            }
+            if (!bankrupt) return null;
+            bool truncated = false;
+            object tr;
+            if (metrics.TryGetValue("bankrupt_truncated", out tr) && tr is bool) truncated = (bool)tr;
+            var bd = J.Get(metrics, "bankrupt_day");
+            var br = J.Get(metrics, "bankrupt_ratio");
+            return "⚠ 账户于 " + J.StrOr(bd, "") + " 破产（净值 "
+                + J.Pct100Plain(J.Num(br)) + "），"
+                + (truncated ? "后续交易日已截断" : "**未启用截断，净值继续计算** —— 绩效数字不可用于横向对比");
         }
 
         // ---------------- ⑤ 单日策略 ----------------
@@ -2625,6 +2644,16 @@ private void StRefreshCurStrategy()
                 int loCanceled = (int)StM(lo, "canceled_builds");
                 if (loCanceled > 0)
                     _stResultStatus.Text += " · 涨停开盘撤单 " + loCanceled + " 次";
+            }
+            // 爆仓提示（与「近期回测」区同一份文案，StBankruptNote）：
+            // ⚠️ 主结果页把总收益率/夏普/回撤做成卡片摆在最上面，爆仓 run 的
+            //   「总收益率 −797523%」看着像个正常数字 → 用户会直接拿去横向比策略。
+            //   这里必须把「爆仓了、绩效数字不可用于横向对比」喊出来。
+            string bkNote = StBankruptNote(metrics);
+            if (bkNote != null)
+            {
+                _stResultStatus.Text = bkNote;
+                _stResultStatus.ForeColor = C.UpErr;
             }
 
             // 指数曲线：拿起始资金（与组合同轴的基准），再叠加**当前下拉选的**那条指数。
