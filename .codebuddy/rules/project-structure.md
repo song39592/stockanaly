@@ -25,22 +25,22 @@ enabled: true
 ## 二、目录地图
 
 ```
-launcher/              35 个 .cs → 一个 exe（stockpool.exe）
+launcher/              37 个 .cs → 一个 exe（stockpool.exe）
   StockPoolLauncher.cs   主窗体 partial class MainForm + Program / ServiceItem / WebWindow / Win32
-  StockPage*.cs          个股页及 6 个分部（Kline/Profile/Records/Valuation/Saolei/AI/Overlays）
+  StockPage*.cs          个股页及 8 个分部（Kline/Index/Profile/Records/Valuation/Saolei/AI/Overlays）
   MarketPage / ValuationPage / DownloadPage / MentorLabPage / RedBullPage / RpsPoolPage
-  ChipPanel / ChipRankPage / IndicatorIndexPage / StrategyPage
-  公共件：Http.cs / J.cs / Palette.cs / AsyncKit.cs / UiKit.cs / Cards.cs / GridKit.cs / ChartKit.cs
-          KLineChart.cs / BootOverlay.cs / SubTabStrip.cs / QuickSearch.cs / UserSettings.cs
-  数值控件：WheelKit.cs（数值块 + 滚轮浮层）/ WheelRoller.cs（数字滚轮）/ WheelSlider.cs（竖直滑条）
-  build_exe.bat（显式源文件清单，无通配符）/ install_env.ps1（带 # INTEGRITY 标记）
+  ChipPanel / ChipRankPage / IndicatorIndexPage / StrategyPage(+Bench)
+  公共件：Http.cs / J.cs / Palette.cs / UiKit.cs / AsyncKit.cs / Cards.cs / GridKit.cs
+          / ChartKit.cs / KLineChart.cs / BootOverlay.cs / SubTabStrip.cs / QuickSearch.cs
+          / UserSettings.cs + 数值控件 3 件（WheelKit / WheelRoller / WheelSlider）
+  build_exe.bat（**编译源文件清单的权威**，显式列 .cs、无通配符）/ install_env.ps1（带 # INTEGRITY 标记）
   test-launcher-conventions.ps1（静态约定自检，退出码 0 = 通过）
 
 backend_fastapi/
   main.py              入口：单实例锁 → 迁移/建表/指纹/签名 → 容错挂载 11 组路由 → /health
   apiutil.py           统一错误体 {ok, detail, error:{code,message}}（全仓生效）
   indicators_routes.py / strategies_routes.py（顶层，未搬）
-  core/                22 个基础设施模块 —— 依赖图底部，不依赖任何业务包
+  core/                23 个基础设施模块 —— 依赖图底部，不依赖任何业务包
   features/            7 个业务子包：chip/download/history/market/mentor/stock/system
                        子包内按 routes.py（HTTP）/ service.py（业务）/ store.py（持久化）分层
   indicators/          插件包 @indicator —— 扫目录自动注册，**id 与文件名无关**
@@ -100,7 +100,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 | 完整性签名 + 密钥密封 | `core/crypto.py` + `core/dpapi.py` | `core/db.py`、`features/system/integrity.py` |
 | 日志 | `core/logutil.py` | 全仓 |
 | 指标 / 策略共用的纯计算 | `formulas/` | `indicators/*`、`strategies/*` |
-| 涨跌停幅度 / 涨停价 / 一字板 / **炸板**判定（统计层 + 策略层共用） | `core/limit_price.py` | `strategies/core/stats.py`（可行性判定 + 严格成交模型）、`strategies/jwzz_cross_safe.py`（跳过炸板买入）。⚠️ 既存第二份：`features/stock/profile.py` 的涨停连板统计自带一份（**含北交所 30%**，本模块不含）—— 默认范围剔除北交所 → 回测不受影响 |
+| 涨跌停幅度 / 涨停价 / 一字板 / **炸板**判定（统计层 + 策略层共用） | `core/limit_price.py` | `strategies/core/stats.py`（可行性判定 + 严格成交模型）、`strategies/jwzz_cross_safe.py`（跳过炸板买入）。⚠️ **别在策略里再抄一份涨停判定**；⚠️ 既存第二份：`features/stock/profile.py` 的涨停连板统计自带一份（**含北交所 30%**，本模块不含）—— 默认范围剔除北交所 → 回测不受影响 |
 | 指标数值基准 | `indicators/_golden.json` | `test_indicators_golden.py` |
 | 回测范围口径（剔除规则 / 判定基准日 / 市值） | `strategies/core/universe.py` | `strategies_routes.py`（只调 `spec_from_request`） |
 | 数据库表结构 | `docs/database.md` | 建表代码在 `core/db.py` / `core/price_store.py` |
@@ -122,10 +122,6 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 ## 六、单一来源模块的坑（对应第四节的行）
 
 - `core/bars_schema.py` —— ⚠️ 新增量纲为「价」的列（如成交额）时，必须同时加进 `PRICE_SCALED_COLUMNS`。
-- `core/limit_price.py` —— 涨跌停口径（幅度 / 涨停价 / 一字板 / 炸板）在**统计层与策略层**的唯一实现：
-  统计层的可行性判定与策略层的「跳过炸板买入」共用它；**别在策略里再抄一份涨停判定**。
-- `core/registry_scan.py` —— **判据各包自理**（指标的 id 与文件名无关、策略与公式必须相同），
-  机械动作共用这一份；新增第四套注册机制时复用它，不要照抄。
 - `core/indices.py` —— 指数**不是股票**：code 带市场前缀（`sh000001`），落独立表 `index_bars`。
   「是不是指数」的判定只此一份；前端只做**形态**镜像（清单与名称一律走 `/api/history/indices`），
   别在 C# 里再抄一份清单 —— 两份清单迟早漂移。
@@ -151,7 +147,4 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 - ⚠️ `indicators/` 下的 .py 会被 `__init__.py` **自动 import**：非指标模块（如 `golden.py`）
   必须列进 `_EXCLUDE`，否则会在包加载时顺手执行一遍。
 
-## 八、文档分工（谁说了算）
-
-同一事实只允许有**一处**权威表述，其余位置只写指针。「哪份文档说了算 / 何时同步」
-见 `docs-sync.md` 第二节与第四节。
+> 同一事实只允许有**一处**权威表述；「哪份文档说了算 / 何时同步」→ `docs-sync.md` 第二节与第四节。

@@ -84,7 +84,7 @@ frontend/ (原生 HTML/JS 单页)
 ```
 stockanaly/                        # 项目根目录
 ├── stockpool.exe                  # 原生 Windows 窗口程序（由 launcher\build_exe.bat 编译）
-├── launcher/                      # 上述 EXE 的源码（35 个 .cs）
+├── launcher/                      # 上述 EXE 的源码（37 个 .cs）
 │   ├── StockPoolLauncher.cs       #   主窗体 partial class MainForm + 进程/托盘/设置
 │   ├── StockPage*.cs              #   个股页及 6 个分部
 │   ├── MarketPage / ValuationPage / DownloadPage / MentorLabPage / RedBullPage / ...
@@ -98,7 +98,7 @@ stockanaly/                        # 项目根目录
 │   └── shared/                    #   共享 js（analysis-engine.js / theme.js）
 ├── backend_fastapi/               # FastAPI 后端
 │   ├── main.py                    #   应用入口：单实例锁 → 迁移/建表 → 容错挂载路由 → /health
-│   ├── core/                      #   21 个基础设施模块（依赖图底部）
+│   ├── core/                      #   23 个基础设施模块（依赖图底部）
 │   ├── features/                  #   7 个业务子包：chip/download/history/market/mentor/stock/system
 │   ├── indicators/                #   技术指标插件包（@indicator 自动注册）
 │   ├── strategies/                #   策略回测插件包（@strategy）
@@ -204,13 +204,14 @@ C:\Users\Admin\Desktop\stockanaly-main\agent_dsh\.env         →  DEEPSEEK_API_
 - [.codebuddy/rules/git-workflow.md](.codebuddy/rules/git-workflow.md) — Git 工作流：提交/推送授权、分支规范、推送前影响面自检
 - [.codebuddy/rules/docs-sync.md](.codebuddy/rules/docs-sync.md) — 规则与说明文件的同步纪律
 - [.codebuddy/rules/cross-device-portability.md](.codebuddy/rules/cross-device-portability.md) — 跨设备可移植性（脚本选型 / 编码 / 退出码 / 部署纪律）
+- [.codebuddy/rules/data-analysis.md](.codebuddy/rules/data-analysis.md) — 回测实验纪律：走生产编排层、三道闸、两个必做对照、口径与版本
+- [.codebuddy/rules/report-analysis.md](.codebuddy/rules/report-analysis.md) — 报告分析纪律：只读已落盘报告、可比性检查、多维指标与阶段拆分、样本下限
 
 **说明文档**：
 
 - [docs/requirement.md](docs/requirement.md) — 功能范围现状
 - [docs/database.md](docs/database.md) — **数据库表结构权威**
 - [docs/engineering-standards.md](docs/engineering-standards.md) — 全局技术规范展开版与本项目佐例
-- [docs/launcher-ux.md](docs/launcher-ux.md) — 启动器交互反馈（Boot 遮罩 / 失败弹窗 / 重试）
 - [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) — 版本号 / 备份策略
 - [docs/changelog.md](docs/changelog.md) — 版本变更日志（历史流水）
 - [backend_fastapi/README.md](backend_fastapi/README.md) — 后端接口与运维手册

@@ -5,7 +5,7 @@
 > - 策略 → `backend_fastapi/strategies/ARCHITECTURE.md`（「新增一个策略」）
 > - 筹码 → `backend_fastapi/chipformulas/ARCHITECTURE.md`（§7 新增公式步骤）
 >
-> 口径 / 版本纪律 → `.codebuddy/rules/data-analysis.md` 第一部分 §四。
+> 口径 / 版本纪律 → `.codebuddy/rules/data-analysis.md` §四。
 
 ## 注册判据（三包不同）
 
