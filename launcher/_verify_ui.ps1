@@ -66,14 +66,17 @@ Start-Sleep -Seconds 12
 $p.Refresh()
 $h = $p.MainWindowHandle
 "窗口句柄：$h"
-"--- 服务控制台 ---"
-[Cap]::Capture($h, "$dir\1-service.png")
-foreach ($name in @('个股查询', '运行日志', '设置')) {
+"--- 系统页 ---"
+$b = [Cap]::FindChild($h, '系统')
+"点击 系统 : $([Cap]::Click($b))"
+Start-Sleep -Seconds 2
+[Cap]::Capture($h, "$dir\1-system.png")
+foreach ($name in @('服务', '日志', '设置')) {
   $b = [Cap]::FindChild($h, $name)
   "点击 $name : $([Cap]::Click($b))"
   Start-Sleep -Seconds 2
   [Cap]::Capture($h, "$dir\2-$name.png")
 }
-$b = [Cap]::FindChild($h, '服务控制台')
+$b = [Cap]::FindChild($h, '服务')
 [Cap]::Click($b) | Out-Null
 Get-ChildItem $dir | Select-Object Name, Length | Format-Table -AutoSize | Out-String

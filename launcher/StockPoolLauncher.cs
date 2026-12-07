@@ -415,13 +415,13 @@ namespace StockPool
         private int _tabIndex;
         private readonly Label _lbBackendDot;
         private readonly Label _lbAiDot;
-        private readonly Label _lbApiVer;
-        private readonly Label _lbBackendDetail;
 
         // ---- 启动遮罩（后端拉起前的加载界面）----
         private BootOverlay _bootOverlay;
         private volatile bool _bootRunning;              // 启动流程是否还在跑
-        private int _logTabIndex = -1;                   // 运行日志页的页签下标
+        private int _systemTabIndex = -1;                // 系统页的页签下标
+        private SubTabStrip _systemStrip;                // 系统页的二级标签（服务 / 日志 / 设置）
+        private const int SysLogSubIndex = 1;            // 系统页 → 日志
 
 
         private RichTextBox _logBox;
@@ -533,21 +533,6 @@ namespace StockPool
 
             _lbBackendDot = Dot(headFlow, "后端 :8000");
             _lbAiDot = Dot(headFlow, "AI 服务 :3080");
-            _lbApiVer = new Label();
-            _lbApiVer.Text = "接口版本 -";
-            _lbApiVer.ForeColor = Color.FromArgb(170, 178, 190);
-            _lbApiVer.Tag = "head-muted";
-            _lbApiVer.AutoSize = true;
-            _lbApiVer.Margin = new Padding(0, 4, 0, 0);
-            headFlow.Controls.Add(_lbApiVer);
-
-            _lbBackendDetail = new Label();
-            _lbBackendDetail.Text = "后端 -";
-            _lbBackendDetail.ForeColor = Color.FromArgb(170, 178, 190);
-            _lbBackendDetail.Tag = "head-muted";
-            _lbBackendDetail.AutoSize = true;
-            _lbBackendDetail.Margin = new Padding(0, 4, 0, 0);
-            headFlow.Controls.Add(_lbBackendDetail);
 
             // ---- 状态条右侧：浅色 / 深色主题（网页页面跟着这个按钮走）----
             // Dock=Right 的容器要放在 Fill 的流式布局之后添加，才会占住右侧
@@ -600,9 +585,7 @@ namespace StockPool
             BuildStockPage();
             BuildDownloadPage();
             BuildStrategyPage();          // 策略回测（顶层标签 + 三个二级页）
-            BuildLogPage();
-            BuildSettingsPage();
-            BuildServicePage();   // 服务控制台放最后一个标签
+            BuildSystemPage();            // 系统（服务 / 日志 / 设置）
 
             // ---- 右下角隐藏输入框（代码 / 指标统一入口，逻辑见 QuickSearch.cs）----
             BuildQuickSearch();
@@ -709,9 +692,47 @@ namespace StockPool
             }
         }
 
-        private Panel BuildServicePage()
+        private Panel BuildSystemPage()
         {
-            var p = NewPage("服务控制台");
+            var p = NewPage("系统");
+            _systemTabIndex = _tabPages.Count - 1;
+            p.AutoScroll = false;   // 内容在二级页里滚动
+
+            var root = new TableLayoutPanel();
+            root.Dock = DockStyle.Fill;
+            root.Margin = new Padding(0);
+            root.Padding = new Padding(16, 8, 16, 12);
+            root.ColumnCount = 1;
+            root.RowCount = 2;
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 二级标签栏
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 二级页内容
+            p.Controls.Add(root);
+
+            _systemStrip = new SubTabStrip(this, root, 0, 1, "system-subtab");
+            var svc = BuildServicePanel();
+            var log = BuildLogPanel();
+            var set = BuildSettingsPanel();
+            svc.AutoScroll = true;
+            log.AutoScroll = false;   // 日志由 RichTextBox 自己滚
+            set.AutoScroll = true;
+            _systemStrip.Add("服务", svc);
+            _systemStrip.Add("日志", log);
+            _systemStrip.Add("设置", set);
+            _systemStrip.Select(0);
+            return p;
+        }
+
+        /// <summary>跳到系统页的日志子页（启动失败 / 遮罩「查看日志」共用）。</summary>
+        private void ShowSystemLog()
+        {
+            if (_systemTabIndex >= 0) SelectTab(_systemTabIndex);
+            if (_systemStrip != null) _systemStrip.Select(SysLogSubIndex);
+            RenderLog();
+        }
+
+        private Panel BuildServicePanel()
+        {
             var stack = Stack();
 
             TableLayoutPanel body1;
@@ -767,8 +788,7 @@ namespace StockPool
             AddRow(body4, Row(_ckStopOnExit));
             AddRow(stack, gb4);
 
-            p.Controls.Add(stack);
-            return p;
+            return stack;
         }
 
         /// <summary>用独立窗口打开 frontend 下的页面（带上当前主题）。
@@ -798,6 +818,7 @@ namespace StockPool
             if (_mktStrip != null && _mktStrip.HasTabs) _mktStrip.SkinTabs();
             if (_stockStrip != null && _stockStrip.HasTabs) _stockStrip.SkinTabs();
             if (_stStrip != null && _stStrip.HasTabs) _stStrip.SkinTabs();   // 原先漏了策略页
+            if (_systemStrip != null && _systemStrip.HasTabs) _systemStrip.SkinTabs();
             if (_stockHistoryList != null) StockRenderHistoryNav();
             if (_stockRangeMap != null && _stockRangeMap.Count > 0) StockSetRangeActive();
             if (_stockAdjustMap != null && _stockAdjustMap.Count > 0) StockSetAdjustActive();
@@ -1084,10 +1105,10 @@ namespace StockPool
             return url + (url.IndexOf('?') >= 0 ? "&" : "?") + "theme=" + (_light ? "light" : "dark");
         }
 
-        private Panel BuildLogPage()
+        private Panel BuildLogPanel()
         {
-            var p = NewPage("运行日志");
-            _logTabIndex = _tabPages.Count - 1;   // 记下页签下标：启动遮罩的「查看日志」要用
+            var p = new Panel();
+            p.Dock = DockStyle.Fill;
 
             _logBox = new RichTextBox();
             _logBox.Dock = DockStyle.Fill;
@@ -1130,9 +1151,8 @@ namespace StockPool
             return p;
         }
 
-        private Panel BuildSettingsPage()
+        private Panel BuildSettingsPanel()
         {
-            var p = NewPage("设置");
             var stack = Stack();
 
             TableLayoutPanel body;
@@ -1291,8 +1311,7 @@ namespace StockPool
                 }, 110)));
             AddRow(stack, gbApp);
 
-            p.Controls.Add(stack);
-            return p;
+            return stack;
         }
 
         #endregion
@@ -2278,7 +2297,7 @@ namespace StockPool
                     _logSource.SelectedItem = "环境";
                     RenderLog();
                 }
-                if (_logTabIndex >= 0) SelectTab(_logTabIndex);   // 运行日志页（页签下标随页面增删会变，别写死）
+                ShowSystemLog();   // 系统页 → 日志子页（页签下标随页面增删会变，别写死）
 
                 var sb = new StringBuilder();
                 sb.AppendLine("环境检查 / 安装未通过，程序将退出。");
@@ -2621,12 +2640,11 @@ namespace StockPool
             th.Start();
         }
 
-        /// <summary>遮罩上的「查看日志」：收起遮罩并跳到运行日志页。</summary>
+        /// <summary>遮罩上的「查看日志」：收起遮罩并跳到系统页的日志子页。</summary>
         private void BootViewLog()
         {
             if (_bootOverlay != null) _bootOverlay.HideOverlay();
-            if (_logTabIndex >= 0) SelectTab(_logTabIndex);
-            RenderLog();
+            ShowSystemLog();
         }
 
         /// <summary>轮询健康检查直到就绪或超时；返回是否就绪。</summary>
@@ -2904,12 +2922,16 @@ namespace StockPool
 
         private void RenderServiceStatus(bool initial, bool bOk, bool aOk, string body)
         {
+            var ver = JsonValue(body, "api_version");
+            var detail = JsonValue(body, "backend_detail");
 
             if (bOk)
             {
                 if (!_backendWasOk)
                 {
                     _backendWasOk = true;
+                    // 版本 / commit / 启动时间 / Python / LLM 状态只在日志里留痕，状态栏不再显示。
+                    Log("后端", "后端就绪：接口版本 v" + (ver ?? "-") + " · " + (detail ?? "-"));
                     // 后端就绪后补一次：设置页/下载页的首次刷新往往早于后端启动，
                     // 只刷一次的话通达信路径会一直显示成空（看起来像配置丢了）。
                     RefreshTdx();
@@ -2923,12 +2945,8 @@ namespace StockPool
                     // 后拉后端），而清单取不到时是**不锁死**的 —— 这里补一次就回来了。
                     StReloadBenchList();
                 }
-                var ver = JsonValue(body, "api_version");
-                var detail = JsonValue(body, "backend_detail");
                 SetDot(_lbBackendDot, C.OkGreen, "后端 :8000 · 正常");
                 if (_lbBackendState != null) _lbBackendState.Text = "状态：运行中" + (_backend.Owned ? "（本程序启动）" : "（其他进程启动）");
-                if (_lbApiVer != null) _lbApiVer.Text = "接口版本 v" + (ver ?? "-");
-                if (_lbBackendDetail != null) _lbBackendDetail.Text = "后端 " + (detail ?? "-");
             }
             else if (_backend != null && (_backend.Alive || _backend.Starting))
             {
@@ -2940,7 +2958,6 @@ namespace StockPool
                 _backendWasOk = false;           // 后端重启后会重新补一次配置刷新
                 SetDot(_lbBackendDot, Color.Gray, "后端 :8000 · 未运行");
                 if (_lbBackendState != null) _lbBackendState.Text = "状态：未运行";
-                if (_lbApiVer != null) _lbApiVer.Text = "接口版本 -";
             }
 
             if (aOk)
