@@ -577,7 +577,6 @@ namespace StockPool
             // ⚠️ `BuildRpsPoolPage()` **保留** —— RPS 标注的股票池是独立功能，
             // 与被删的「RPS 体系」说明页不是一回事（副图的 RPS 指标线也仍要用）。
             BuildRpsPoolPage();           // RPS 标注的股票池（在池 / 入池 / 出池）
-            BuildScr90Page();             // SCR90 周榜（本地全市场算集中度，按周更新）
             BuildValuationPage();
             BuildRedBullPage();             // 红色小牛（原生内嵌：问答 + Skill 管理）
             BuildMentorLabPage();           // 大佬策略实验室（原生内嵌：资料→提炼→审核→Skill→发布）
@@ -673,7 +672,6 @@ namespace StockPool
             if (index == _stockTabIndex) StockOnEnter();
             if (index == _stTabIndex) StOnEnter();
             if (index == _dlTabIndex) DlOnEnter();     // 进入下载页接着上次的任务刷新进度
-            if (index == _scrTabIndex) ScrOnEnter();   // 进入 SCR90 周榜页拉本周结果
             if (index == _rpsPoolTabIndex) RpsPoolOnEnter();   // 进入 RPS 池页拉最新快照
             if (index == _mlTabIndex) MlOnEnter();         // 进入实验室页自动拉研究对象清单
         }
