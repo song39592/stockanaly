@@ -53,6 +53,9 @@ namespace StockPool
         //   limit_trigger 隔日涨停触发买入（信号日收盘挂涨停价条件单，执行日触板即成交）
         private ComboBox _stBuyMode;
         private static readonly string[] StBuyModeKeys = { "open", "limit_trigger" };
+        private Label _stBuyModeHint;
+        private int _stBuyModeBeforeReseal;      // 进入「涨停条件单」前的买入口径
+        private bool _stBuyModeLockedByReseal;   // 当前是否因「涨停条件单」而锁定
         // 「卖出价口径」下拉框（诊断档位，默认执行日收盘价 = v3 现状）：
         //   close = 执行日收盘价（信号发出后的隔日收盘价）
         //   open  = 执行日开盘价（信号发出后的隔日开盘价）
@@ -613,21 +616,11 @@ private void StRefreshCurStrategy()
                           Mute(Lbl("信号日收盘价 > 此值不买；留空=不限"))));
             AddRow(stack, g3);
 
-            // 基准（指数）对比的输入框在「**回测结果**」页（基准是结果的对照物，
-            // 不是回测的输入条件 —— 理由见 StrategyPage.Bench.cs）。这里只做**只读回显**，
-            // 免得用户在本页点「开始回测」时不知道到底带没带基准。
-            _stBenchEcho = Mute(Lbl("基准：不对比"));
-            AddRow(stack, Row(Mute(Lbl("基准对比在「回测结果」页选")),
-                              MiniBtn("去选择", delegate { _stStrip.Select(2); }, 80),
-                              _stBenchEcho));
-            StRefreshBenchEcho();
+            // ---- 买入设置：涨停开盘应对 / 买入口径 / 异动过滤 ----
+            // 口径在 backend_fastapi/core/limit_price.py 与 strategies/core/stats.py。
+            // ⚠️ 「涨停条件单」与买入口径联动，见 StSyncBuyModeForReseal()。
+            var gBuy = Group("买入设置", out b);
 
-            // ---- 「涨停开盘应对」：隔夜单在涨停开盘时怎么办（全局生效，只作用于回测）----
-            // 口径在 backend_fastapi/core/limit_price.py，三档：
-            //   不撤单（照常买入）/ 撤单（涨停开盘当日不买）/ 涨停条件单（炸板后回封才进）。
-            // ⚠️ 撤单 = **该份额度当日为现金、不重分配给其他票**（与「一字涨停买不进」
-            //    同一口径，但归因不同：一个是策略主动放弃，一个是市场物理约束）。
-            var g5 = Group("涨停开盘应对", out b);
             _stLimitOpen = new ComboBox();
             _stLimitOpen.DropDownStyle = ComboBoxStyle.DropDownList;
             _stLimitOpen.FlatStyle = FlatStyle.Flat;
@@ -637,54 +630,24 @@ private void StRefreshCurStrategy()
                 "撤单（涨停开盘当日不买）",
                 "涨停条件单（炸板后回封才进）",
             });
+            _stLimitOpen.SelectedIndexChanged += delegate { StSyncBuyModeForReseal(); };
             _stLimitOpen.SelectedIndex = 0;
             AddRow(b, Row(Lbl("隔夜单涨停开盘时"), _stLimitOpen,
                 Mute(Lbl("全局生效；撤单 = 该份额度当日为现金、不重分配"))));
-            AddRow(stack, g5);
 
-            // ---- 「买入价口径」（诊断档位，默认隔日开盘买；只作用于回测）----
-            // 口径在 backend_fastapi/strategies/core/stats.py：
-            //   隔日开盘买入（v3 现状）/ 隔日涨停触发买入（信号日收盘挂涨停价条件单，
-            //   执行日触及涨停价即成交；未触发或一字板买不进 → 当日不建仓）。
-            // ⚠️ 后一档是**诊断口径**：日线只有 OHLC，分不出盘中触板时刻 →
-            //    把「当天触及过涨停价」当成「在涨停价成交」→ **高估可达性**。
-            var g5b = Group("买入价口径", out b);
             _stBuyMode = new ComboBox();
             _stBuyMode.DropDownStyle = ComboBoxStyle.DropDownList;
             _stBuyMode.FlatStyle = FlatStyle.Flat;
             _stBuyMode.Width = 250;
             _stBuyMode.Items.AddRange(new string[] {
-                "隔日开盘买入（v3 现状）",
-                "隔日涨停触发买入（诊断口径）",
+                "隔日开盘买入",
+                "隔日涨停触发买入",
             });
             _stBuyMode.SelectedIndex = 0;
-            AddRow(b, Row(Lbl("买入价按"), _stBuyMode,
-                Mute(Lbl("诊断档位：日线分不出触板时刻 → 偏乐观，不可与上一档对比"))));
-            AddRow(stack, g5b);
+            _stBuyModeHint = Mute(Lbl(""));
+            AddRow(b, Row(Lbl("买入价按"), _stBuyMode, _stBuyModeHint));
+            StSyncBuyModeForReseal();   // 初始化联动（默认 keep → 保持 open）
 
-            // ---- 「卖出价口径」（诊断档位，默认执行日收盘价；只作用于回测）----
-            // 口径在 backend_fastapi/strategies/core/stats.py：
-            //   执行日收盘价（v3 现状）/ 执行日开盘价（信号发出后的隔日开盘）。
-            // ⚠️ 选「开盘卖」时，被卖出的那部分在执行日开盘成交 → 只能吃
-            //    open(t)/close(t−1)；日线口径下等于集合竞价瞬间成交 → 偏乐观。
-            var g5c = Group("卖出价口径", out b);
-            _stSellMode = new ComboBox();
-            _stSellMode.DropDownStyle = ComboBoxStyle.DropDownList;
-            _stSellMode.FlatStyle = FlatStyle.Flat;
-            _stSellMode.Width = 250;
-            _stSellMode.Items.AddRange(new string[] {
-                "执行日收盘价（v3 现状）",
-                "执行日开盘价（诊断口径）",
-            });
-            _stSellMode.SelectedIndex = 0;
-            AddRow(b, Row(Lbl("卖出价按"), _stSellMode,
-                Mute(Lbl("诊断档位：开盘卖=集合竞价瞬间成交 → 偏乐观，不可与上一档对比"))));
-            AddRow(stack, g5c);
-
-            // ---- 买入时滤除异动（默认仅勾选 near_severe；与一字板/涨停撤单分开归因）----
-            // 判定在购买执行日做，用的是上一交易日收盘后的异动状态（无前视）。
-            // 拦下的份额当日为现金、不重分配；判不出来（数据不足）默认放行并计数。
-            var g6 = Group("买入时滤除异动", out b);
             var abRow = new FlowLayoutPanel();
             abRow.AutoSize = true;
             abRow.WrapContents = true;
@@ -699,7 +662,21 @@ private void StRefreshCurStrategy()
                 _stAbNearPrice, _stAbNearSevere });
             AddRow(b, Row(abRow));
             AddRow(b, Row(Mute(Lbl("默认勾选「将触发严重」；用上一交易日收盘判定，判不出来时放行并在报告里计数"))));
-            AddRow(stack, g6);
+            AddRow(stack, gBuy);
+
+            // ---- 卖出设置：卖出价口径 ----
+            var gSell = Group("卖出设置", out b);
+            _stSellMode = new ComboBox();
+            _stSellMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            _stSellMode.FlatStyle = FlatStyle.Flat;
+            _stSellMode.Width = 250;
+            _stSellMode.Items.AddRange(new string[] {
+                "执行日收盘价",
+                "执行日开盘价",
+            });
+            _stSellMode.SelectedIndex = 0;
+            AddRow(b, Row(Lbl("卖出价按"), _stSellMode, Lbl("")));
+            AddRow(stack, gSell);
 
             StLoadScopePrefs();      // 恢复上次的股票池筛选
         }
@@ -1881,10 +1858,51 @@ private void StRefreshCurStrategy()
             return StLimitOpenKeys[i];
         }
 
+        /// <summary>「涨停条件单」与买入口径联动：reseal 时强制涨停价买入并禁用；离开时恢复原选择。</summary>
+        private void StSyncBuyModeForReseal()
+        {
+            if (_stLimitOpen == null || _stBuyMode == null) return;
+            bool reseal = StLimitOpenPolicy() == "reseal";
+            if (reseal)
+            {
+                if (!_stBuyModeLockedByReseal)
+                {
+                    _stBuyModeBeforeReseal = _stBuyMode.SelectedIndex >= 0 ? _stBuyMode.SelectedIndex : 0;
+                    _stBuyModeLockedByReseal = true;
+                }
+                int trigger = Array.IndexOf(StBuyModeKeys, "limit_trigger");
+                if (trigger < 0) trigger = StBuyModeKeys.Length - 1;
+                _stBuyMode.SelectedIndex = trigger;
+                _stBuyMode.Enabled = false;
+                if (_stBuyModeHint != null)
+                {
+                    _stBuyModeHint.Text = "涨停条件单已锁定：按涨停价买入";
+                    Mute(_stBuyModeHint);
+                }
+                return;
+            }
+
+            if (_stBuyModeHint != null)
+            {
+                _stBuyModeHint.Text = "";
+                Mute(_stBuyModeHint);
+            }
+            if (_stBuyModeLockedByReseal)
+            {
+                int restore = _stBuyModeBeforeReseal;
+                if (restore < 0 || restore >= StBuyModeKeys.Length) restore = 0;
+                _stBuyMode.SelectedIndex = restore;
+                _stBuyModeLockedByReseal = false;
+            }
+            _stBuyMode.Enabled = true;
+        }
+
         /// <summary>「买入价口径」当前档位（open / limit_trigger）。
-        /// 下拉框项序与 StBuyModeKeys 一一对应；取不到就回落到「隔日开盘买入」（v3 现状）。</summary>
+        /// 下拉框项序与 StBuyModeKeys 一一对应；取不到就回落到「隔日开盘买入」（v3 现状）。
+        /// ⚠️ 选了「涨停条件单」时强制返回 limit_trigger，避免禁用状态下漏送错口径。</summary>
         private string StBuyMode()
         {
+            if (StLimitOpenPolicy() == "reseal") return "limit_trigger";
             int i = (_stBuyMode == null) ? 0 : _stBuyMode.SelectedIndex;
             if (i < 0 || i >= StBuyModeKeys.Length) return StBuyModeKeys[0];
             return StBuyModeKeys[i];
