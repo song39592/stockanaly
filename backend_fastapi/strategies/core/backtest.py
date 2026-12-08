@@ -20,8 +20,10 @@
     "scope": {"codes_count","requested","start","end",
               "initial_capital","commission","stamp_duty","slippage",
               "min_commission","lot_size","benchmark","universe_mode",
-              "equity_model","per_stock_truncated","feasibility","position_cap",
-              "limit_open_policy","exclusion","warnings"},
+              "equity_model","buy_mode","per_stock_truncated","feasibility",
+              "position_cap","limit_open_policy","exclusion","warnings"},
+              # scope.buy_mode = 买入价口径（open 隔日开盘买 = v3 现状 /
+              #   limit_trigger 隔日涨停触发买 = 诊断档位，见 stats.EXEC_MODEL_LIMIT_TRIGGER）。
               # scope.exclusion = 范围口径明细：剔除特征只数（dropped）+ **注入判定**
               #   结论（available_count 可注入只数 / skipped_insufficient 区间内行情
               #   不足剔除只数 / window 实际取数区间）—— 口径在股票池层。
@@ -204,6 +206,7 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                  limit_open_policy: str = POLICY_KEEP,
                  abnormal_filter: tuple | list | None = None,
                  max_buy_price: float | None = None,
+                 buy_mode: str = stats.BUY_MODE_OPEN,
                  scope_extra: dict | None = None,
                  progress=None) -> dict:
     """执行回测，返回标准化结果字典。异常由路由层转成错误响应。
@@ -336,7 +339,8 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                          limit_open_policy=limit_open_policy,
                          abnormal_by_code=abnormal_by_code,
                          abnormal_filter=abnormal_filter,
-                         max_buy_price=max_buy_price)
+                         max_buy_price=max_buy_price,
+                         buy_mode=buy_mode)
 
     trades: list[dict] = core.pop("trades", []) or []
     flags: list[str] = core.pop("flags", []) or []
@@ -369,7 +373,8 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                                 build_failures=_build_failure_items(
                                     core.get("build_failures") or [], names),
                                 sell_deferrals=_sell_deferral_items(
-                                    core.get("sell_deferrals") or [], names))
+                                    core.get("sell_deferrals") or [], names),
+                                limit_trigger=core.get("limit_trigger"))
 
     global _BT_TRADES
     # 全量逐笔明细**只**给报告落盘用（`last_trades()`）；响应里带的是上面裁过的内联版。
@@ -474,7 +479,11 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                 "listing_date_fallback": scope_extra.get("listing_date_fallback"),
                 "listing_date_unknown": scope_extra.get("listing_date_unknown"),
             },
-            "equity_model": stats.EXECUTION_MODEL,
+            "equity_model": (stats.EXEC_MODEL_LIMIT_TRIGGER
+                             if buy_mode == stats.BUY_MODE_LIMIT_TRIGGER
+                             else stats.EXECUTION_MODEL),
+            # 买入价口径（open = 隔日开盘买；limit_trigger = 隔日涨停触发买，诊断档位）
+            "buy_mode": buy_mode,
             "per_stock_truncated": trunc_info,
             "feasibility": feas,
             "position_cap": position_cap,   # 生效的单股仓位上限（None=不限）
@@ -577,7 +586,8 @@ def _build_failure_items(items: list[dict], names: dict) -> dict:
 def _feasibility_summary(trades: list[dict], n_checked: int,
                          fill_blocked: dict | None = None,
                          build_failures: dict | None = None,
-                         sell_deferrals: dict | None = None) -> dict:
+                         sell_deferrals: dict | None = None,
+                         limit_trigger: dict | None = None) -> dict:
     """整手 / 涨跌停 / 停牌的可行性汇总（**独立于净值的一组指标**）。
 
     口径提醒：`equity` 已含「一字板买不进即空仓、跌停卖不出即延后清仓」；
@@ -615,6 +625,12 @@ def _feasibility_summary(trades: list[dict], n_checked: int,
         # 与 build_failures 对称的一组。
         "sell_deferrals": sell_deferrals or {"count": 0, "shown": 0,
                                              "dropped": 0, "items": []},
+        # 「涨停触发买入」口径的统计（诊断档位；默认 open 时整段为 0）。
+        # ⚠️ 必须落在报告里：否则读者只看到「成交笔数骤降」却看不到原因
+        # （条件单没等到涨停价 → 大量建仓没发生）。
+        "limit_trigger": limit_trigger or {"mode": "open", "missed_builds": 0,
+                                           "missed_weight": 0.0,
+                                           "price_fallback_points": 0},
         "note": "净值已含一字板约束：一字涨停买不进即空仓（该份额度当日为现金、"
                 "不重分配），一字跌停卖不出即延后清仓；整手/停牌仍只影响明细可行性",
     }
@@ -1461,6 +1477,7 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
                limit_open_policy: str = POLICY_KEEP,
                abnormal_filter: tuple | list | None = None,
                max_buy_price: float | None = None,
+               buy_mode: str = stats.BUY_MODE_OPEN,
                codes_resolver=None) -> dict:
     """启动一次后台回测并**立即返回**；已有任务在跑时返回 ok=false（不排队）。
 
@@ -1559,6 +1576,7 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
                                    limit_open_policy=limit_open_policy,
                                    abnormal_filter=abnormal_filter,
                                    max_buy_price=max_buy_price,
+                                   buy_mode=buy_mode,
                                    scope_extra=scope_extra,
                                    progress=_prog)
             except base.Cancelled:

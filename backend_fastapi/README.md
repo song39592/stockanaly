@@ -194,6 +194,33 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                         undecidable_passed = 价格缺失而放行的次数。
                                         逐条明细在 scope.feasibility.build_failures，
                                         reason = price_above_max。
+                                       scope.buy_mode + **limit_trigger** =
+                                        请求体可选 `buy_mode`（API 默认 `open` =
+                                        隔日开盘买入 = v3 现状，**与旧回测逐位一致**）：
+                                        open         隔日**开盘价**买入（现状口径）
+                                        limit_trigger 隔日**涨停价**买入 —— 语义是
+                                        「信号日收盘挂出涨停价条件单，执行日盘中触及
+                                        涨停价即成交」；未触及涨停价 → 条件单不触发
+                                        → 当日不建仓；一字板（板上全是买单）→ 买不进。
+                                        ⚠️ **诊断档位**：日线只有 OHLC，**分不出盘中
+                                        触板时刻**，把「当天触及过涨停价」当成「在涨停价
+                                        成交」→ **高估可达性**（实盘里「触及但整封死」的
+                                        部分其实买不进）。仅用于回答「若改成涨停条件单买入，
+                                        数字会差多少」，**不可用于生产结论**、不可与
+                                        open 档数字直接对比。
+                                        metrics.equity_model / execution_model 会随之变成
+                                        `weight_next_limit_trigger_strict_fill`（自证口径）；
+                                        limit_trigger.missed_builds / missed_weight =
+                                        条件单未触发的建仓次数（**按交易日×票计**，引擎
+                                        每日重试，与一字板拦截同一套语义）与目标权重合计；
+                                        price_fallback_points = 拿不到涨停价而退回收盘价
+                                        口径的次数；逐条明细在
+                                        scope.feasibility.build_failures，
+                                        reason = limit_trigger_missed（与 limit_up 物理
+                                        拦截、limit_open_cancel 策略撤单分开归因）。
+                                        一字板 / 撤单 / 异动 / max_buy_price 等既有约束
+                                        **全部照旧生效**，本档位只改买入价与买入可达性，
+                                        卖出价仍是执行日收盘价。
 POST /api/strategies/recommend          → 启动「单日策略」异步任务（目标执行日 → 信号日
                                         由后端反推；date-context 给默认执行日 / 数据状态）
 GET  /api/strategies/recommend/result   → 三档 buy/sell/hold + 两张完整持仓表：

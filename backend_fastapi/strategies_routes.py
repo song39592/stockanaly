@@ -26,6 +26,7 @@ import strategies
 from core.limit_price import POLICIES, POLICY_KEEP
 import strategies.core.backtest as backtest
 import strategies.core.data as sdata
+import strategies.core.stats as stats
 import strategies.core.registry as registry
 import strategies.core.universe as suniverse
 from strategies import report
@@ -155,6 +156,11 @@ class BacktestRequest(BaseModel):
     # ---- 买入价上限（元，未复权）：信号日收盘价高于此值放弃建仓 ----
     # None / <=0 = 不限制（与旧回测完全一致）；只管建仓，已持有不受影响。
     max_buy_price: Optional[float] = None
+    # ---- 买入价口径（诊断档位，默认 open = 与 v3 逐位一致）----
+    # open         = 隔日开盘买入（v3 现状）
+    # limit_trigger = 隔日涨停触发买入（信号日收盘挂涨停价条件单，执行日触板即成交）
+    #                ⚠️ 诊断口径：日线分不出盘中触板时刻 → 偏乐观，不可与 open 对比
+    buy_mode: Optional[str] = None
     # 单日策略的**目标执行日**（YYYY-MM-DD）。不给则按收盘前后自动选：
     # 收盘前=今天、收盘后=下一交易日。仅 /recommend 使用，回测忽略。
     target_date: Optional[str] = None
@@ -212,6 +218,20 @@ def _resolve_max_buy_price(value: float | None) -> float | None:
     return v if v > 0 else None
 
 
+def _resolve_buy_mode(value: str | None) -> str:
+    """买入价口径校验：None / 空 = 默认（隔日开盘买，v3 现状）。
+
+    ⚠️ `limit_trigger` 是**诊断档位**：日线口径分不出盘中触板时刻 → 偏乐观。
+    它的存在只是为了回答「若改成涨停条件单买入，数字会差多少」，**不可用于生产结论**。
+    """
+    if value is None or str(value).strip() == "":
+        return stats.BUY_MODE_OPEN
+    v = str(value).strip()
+    if v not in stats.BUY_MODES:
+        raise ValueError("买入价口径只能取 " + "/".join(stats.BUY_MODES) + f"，收到 {v}")
+    return v
+
+
 def _resolve_position_cap(pct: float | None, amount: float | None,
                          initial_capital: float) -> float | None:
     """单股仓位上限：占比 与 金额 两个入口，**取更严的那个**；都没给 = 不限（None）。
@@ -257,6 +277,7 @@ def do_backtest(req: BacktestRequest):
         limit_open_policy=_resolve_limit_open_policy(req.limit_open_policy),
         abnormal_filter=_resolve_abnormal_filter(req.abnormal_filter),
         max_buy_price=_resolve_max_buy_price(req.max_buy_price),
+        buy_mode=_resolve_buy_mode(req.buy_mode),
         scope_extra=scope_extra,
     )
     # 回测跑完**自动落盘一份报告**（策略 + 覆盖范围 + 指标 + 逐票汇总），
@@ -305,6 +326,7 @@ def do_backtest_start(req: BacktestRequest):
         limit_open_policy=_resolve_limit_open_policy(req.limit_open_policy),
         abnormal_filter=_resolve_abnormal_filter(req.abnormal_filter),
         max_buy_price=_resolve_max_buy_price(req.max_buy_price),
+        buy_mode=_resolve_buy_mode(req.buy_mode),
         codes_resolver=_resolve_codes_lazy,
     )
     if not out.get("ok"):

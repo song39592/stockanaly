@@ -796,6 +796,29 @@ panel.bar    # C×T 当日是否有行情（停牌为 False → 不能占掉一�
 | `jwzz_htop`（强势区买入 / 下穿或破 HTOP 清仓） | `strategies/jwzz_htop.py` |
 | `jwzz_cross_safe`（跳过炸板买入） | `strategies/jwzz_cross_safe.py` |
 | `jwzz_cross_timing`（大盘状态择时） | `strategies/jwzz_cross_timing.py` |
+| `jwzz_limit_pre`（隔日涨停预判：用次日涨停价算偏离度并排序） | `strategies/jwzz_limit_pre.py` |
+
+### 「隔日涨停预判」的口径要点（`jwzz_limit_pre`）
+
+**信号（信号日 t 收盘当场可算，无前视）**：
+
+```
+成本线   X3(t) = 0.01 × EMA(amount, p)(t) / EMA(volume, p)(t)   ← 只用 t 及之前
+次日涨停价 UP(t+1) ≈ close(t) × (1 + 幅度(code))                  ← t 收盘即可知
+预测JWZZ(t→t+1) = (UP(t+1) − X3(t)) / X3(t) × 1000
+```
+
+- **为什么可执行**：交易所涨停价 = round(昨收×(1+幅度), 2)，昨收 = t 日收盘 →
+  t 日收盘后就知道 t+1 的涨停价；成本线是 EMA 递推、截止 t 日 → **无未来信息**。
+- **成交**：t 日收盘挂涨停价条件单 → t+1 盘中触及涨停价即成交
+  （引擎 `buy_mode=limit_trigger` + `core/limit_price.limit_trigger_buy`；
+  一字板买不进、日线分不出触板时刻 → 偏乐观）。
+- **排序被板块污染**（已知局限）：20% 涨停的双创天生比 10% 主板多 100‰
+  → 预测值偏向双创；要消除需按幅度归一化。
+- **阈值在此口径下恒真**（涨停溢价本身值 100~200‰）→ **不设 threshold 参数**，
+  筛选完全靠排序。
+- 卖出按**预测**排名掉出前 N（与 `jwzz_cross` 结构对称，买卖同一套口径）；
+  `meta` 同时带 `pred_jwzz` / `actual_jwzz` / `rank`，报告里可看「预判准不准」。
 
 本文只保留**跨策略共享的内核与框架口径**（`formulas/jwzz.py` 面板、
 `formulas/market.py` 大盘状态、涨跌停 `core/limit_price.py`、股票池层、统计引擎等）。
