@@ -119,10 +119,19 @@ def limit_prices(prev_close: float, thr: float) -> tuple[float, float]:
     判定不准：昨收 10.00 的涨停价是 11.00，而 9.8% 的涨幅阈值对应 10.98，
     中间那 0.02 的缝隙会把「最低价 10.99（盘中开过板、买得到）」的票误判成一字板。
     按**价比对**更贴实盘。
+
+    ⚠️ **支持标量与 numpy 数组**（统计层按日批量算）：标量 → `(float, float)`；
+    数组 → `(数组, 数组)`。非正昨收 → 涨停价/跌停价均取 0（调用方按「判不出」处理）。
     """
-    if prev_close <= 0:
-        return (0.0, 0.0)
-    return (round(prev_close * (1.0 + thr), 2), round(prev_close * (1.0 - thr), 2))
+    pc = np.asarray(prev_close, dtype=float)
+    if pc.ndim == 0:
+        if not np.isfinite(pc) or pc <= 0:
+            return (0.0, 0.0)
+        return (round(float(pc) * (1.0 + thr), 2), round(float(pc) * (1.0 - thr), 2))
+    ok = np.isfinite(pc) & (pc > 0)
+    up = np.where(ok, np.round(pc * (1.0 + thr) * 100.0) / 100.0, 0.0)
+    dn = np.where(ok, np.round(pc * (1.0 - thr) * 100.0) / 100.0, 0.0)
+    return (up, dn)
 
 
 def is_limit_up(hi: float, lo: float, prev_close: float, thr: float) -> bool:
@@ -225,6 +234,67 @@ def limit_open_action(open_: float, high: float, low: float, close: float,
     return ACT_CANCEL
 
 
+def limit_trigger_buy(close: float, high: float, low: float,
+                      prev_close: float, thr: float,
+                      tol: float = BROKEN_TOL) -> tuple[bool, float]:
+    """「隔日涨停触发买入」当日的成交判定 → `(是否成交, 成交价)`。
+
+    ## 口径（诊断口径 `EXEC_MODEL_LIMIT_TRIGGER`，与 v3 并存、默认不启用）
+
+    实盘语义：信号在 **day1 收盘**算出 → day1 收盘后挂出「涨停价」条件单
+    → day2 盘中一旦触及涨停价即成交（板上出现卖单，成交价 = 涨停价）。
+
+    因此在 **day2**（执行日）判定：
+      * **一字板**（`low >= 涨停价`，全天封死）→ 板上全是买单 → **买不进**
+        → 不成交。⚠️ 这是**物理约束**，与「策略主动撤单」分开归因。
+      * **盘中触及过涨停价**（`high >= 涨停价`）且**开过板**（`low < 涨停价`）
+        → 条件单**触发并成交** → 成交价 = 涨停价。
+      * **从未触及涨停价**（`high < 涨停价`）→ 条件单**不触发** → 不成交。
+
+    ⚠️ **不要求收盘封住涨停价**：条件单在开板那一刻就成交了，
+    收盘价是多少与成交与否无关（收盘回落只影响持有期损益，不影响成交）。
+
+    ## ⚠️ 日线口径的已知近似（方向偏乐观，必须在报告里声明）
+
+    日线只有 OHLC，**分不出盘中触板的时刻**，也分不出「开板后是否又封回」。
+    本函数把「当天触及过涨停价且开过板」当成「在涨停价上成交」——
+    真实成交时刻可能在收盘前很久。
+    代价：实盘里涨停板上买一堆积大量买单，**排在队尾的大额买单未必成交得到**
+    （涨停板的排队量日线完全无法建模）→ 本口径**高估可达性**。
+
+    ⚠️ 与 `is_limit_up` 的区别（不要混用）：
+      * `is_limit_up(hi, lo, pc, thr)` = **全天最低价都在涨停价** = 一字板 = 买不进；
+      * 本函数 = **盘中触及过涨停价就算能成交**（一字板明确排除在外）。
+    两者是「买不进」与「能成交」的对立面，不是同一件事。
+
+    参数均为 **raw 价**（未复权）；`prev_close` = 该票自己上一根 K 线的收盘。
+
+    ⚠️ **支持标量与 numpy 数组**（统计层按日批量算，故必须数组安全）：
+    标量入参 → 返回 `(bool, float)`；数组入参 → 返回 `(bool 数组, float 数组)`。
+    """
+    # 用 numpy 统一处理标量与数组（np.where 对两者都成立）——
+    # ⚠️ 之前写成 `if prev_close <= 0` → 传数组时抛 ValueError
+    #    → 统计层的向量化路径被 except 吞掉 → 成交价静默退化成开盘价。
+    pc = np.asarray(prev_close, dtype=float)
+    cl = np.asarray(close, dtype=float)
+    hi = np.asarray(high, dtype=float)
+    lo = np.asarray(low, dtype=float)
+    up, _ = limit_prices(pc, thr)
+    ok = np.isfinite(pc) & (pc > 0) & np.isfinite(cl) & (cl > 0) & np.isfinite(up) & (up > 0)
+    # 一字板：全天封死（最低价都在涨停价）→ 板上全是买单 → 买不进（物理约束）
+    one_word = ok & (lo >= up - 1e-9)
+    # 盘中触及过涨停价 → 条件单触发并成交（**不要求收盘封住**）
+    # ⚠️ 容差只给半分钱：涨停价已按交易所口径四舍五入到分，
+    #    真正触及涨停的票 high 就等于该价 → 不需要更宽的容差（放宽会把
+    #    「离涨停还差一点的票」误判成触板）。
+    touched = ok & (hi >= up - 0.005)
+    trig = touched & ~one_word
+    px = np.where(trig, up, 0.0)
+    if np.isscalar(prev_close) or np.ndim(prev_close) == 0:
+        return (bool(trig), float(px))
+    return (trig, px)
+
+
 def broken_limit_up_panel(bars: dict[str, pd.DataFrame], codes: list[str],
                            days: list[str], tol: float = BROKEN_TOL) -> np.ndarray:
     """把 `{code: OHLC}` 算成「统一交易日轴」上的**炸板矩阵**（C×T bool）。
@@ -278,5 +348,6 @@ __all__ = [
     "POLICY_KEEP", "POLICY_CANCEL", "POLICY_RESEAL", "POLICIES", "POLICY_LABELS",
     "ACT_NA", "ACT_BUY", "ACT_CANCEL",
     "limit_pct", "limit_prices", "is_limit_up", "is_limit_down",
-    "limit_up_open_broke", "limit_open_action", "broken_limit_up_panel",
+    "limit_up_open_broke", "limit_open_action", "limit_trigger_buy",
+    "broken_limit_up_panel",
 ]
