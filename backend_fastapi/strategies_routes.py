@@ -161,6 +161,11 @@ class BacktestRequest(BaseModel):
     # limit_trigger = 隔日涨停触发买入（信号日收盘挂涨停价条件单，执行日触板即成交）
     #                ⚠️ 诊断口径：日线分不出盘中触板时刻 → 偏乐观，不可与 open 对比
     buy_mode: Optional[str] = None
+    # ---- 卖出价口径（诊断档位，默认 close = 与 v3 逐位一致）----
+    # close = 执行日收盘价（信号发出后的隔日收盘价，v3 现状）
+    # open  = 执行日开盘价（信号发出后的隔日开盘价）
+    # ⚠️ 与 buy_mode 正交；每个组合都是独立的绩效口径 → 报告靠 sell_mode 自证。
+    sell_mode: Optional[str] = None
     # 单日策略的**目标执行日**（YYYY-MM-DD）。不给则按收盘前后自动选：
     # 收盘前=今天、收盘后=下一交易日。仅 /recommend 使用，回测忽略。
     target_date: Optional[str] = None
@@ -232,6 +237,20 @@ def _resolve_buy_mode(value: str | None) -> str:
     return v
 
 
+def _resolve_sell_mode(value: str | None) -> str:
+    """卖出价口径校验：None / 空 = 默认（执行日收盘价，v3 现状）。
+
+    ⚠️ `open`（执行日开盘价）是**诊断档位**：日线口径下「开盘卖」= 集合竞价
+    瞬间成交，实际可能成交不到（开盘即跌停 / 涨停价被抢）→ 偏乐观。
+    """
+    if value is None or str(value).strip() == "":
+        return stats.SELL_MODE_CLOSE
+    v = str(value).strip()
+    if v not in stats.SELL_MODES:
+        raise ValueError("卖出价口径只能取 " + "/".join(stats.SELL_MODES) + f"，收到 {v}")
+    return v
+
+
 def _resolve_position_cap(pct: float | None, amount: float | None,
                          initial_capital: float) -> float | None:
     """单股仓位上限：占比 与 金额 两个入口，**取更严的那个**；都没给 = 不限（None）。
@@ -278,6 +297,7 @@ def do_backtest(req: BacktestRequest):
         abnormal_filter=_resolve_abnormal_filter(req.abnormal_filter),
         max_buy_price=_resolve_max_buy_price(req.max_buy_price),
         buy_mode=_resolve_buy_mode(req.buy_mode),
+        sell_mode=_resolve_sell_mode(req.sell_mode),
         scope_extra=scope_extra,
     )
     # 回测跑完**自动落盘一份报告**（策略 + 覆盖范围 + 指标 + 逐票汇总），
@@ -327,6 +347,7 @@ def do_backtest_start(req: BacktestRequest):
         abnormal_filter=_resolve_abnormal_filter(req.abnormal_filter),
         max_buy_price=_resolve_max_buy_price(req.max_buy_price),
         buy_mode=_resolve_buy_mode(req.buy_mode),
+        sell_mode=_resolve_sell_mode(req.sell_mode),
         codes_resolver=_resolve_codes_lazy,
     )
     if not out.get("ok"):

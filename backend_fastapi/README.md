@@ -221,6 +221,24 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                         一字板 / 撤单 / 异动 / max_buy_price 等既有约束
                                         **全部照旧生效**，本档位只改买入价与买入可达性，
                                         卖出价仍是执行日收盘价。
+                                       scope.sell_mode + **sell_mode** =
+                                        请求体可选 `sell_mode`（API 默认 `close` =
+                                        执行日**收盘价** = v3 现状，**与旧回测逐位一致**）：
+                                        close = 执行日**收盘价**（信号发出后的隔日收盘价）
+                                        open  = 执行日**开盘价**（信号发出后的隔日开盘价）
+                                        ⚠️ **诊断档位**：日线口径下「开盘卖」= 开盘集合竞价
+                                        瞬间成交，实际可能成交不到（开盘即跌停 / 涨停价
+                                        被抢）→ **偏乐观**。
+                                        ⚠️ 与 `buy_mode` **正交**：四种组合都是**独立的
+                                        绩效口径** → 报告靠 `metrics.buy_mode` /
+                                        `metrics.sell_mode` / `metrics.equity_model` 自证。
+                                        选 `open` 时 `metrics.schema_version` 递增
+                                        （3 → 4）→ **旧新报告不可直接对比**；flags 里
+                                        也会显式声明「卖出价 = 执行日开盘价」。
+                                        ⚠️ 收益口径：`open` 档下**被卖出的那部分**在执行日
+                                        开盘成交 → 只能吃 `open(t)/close(t−1)`；
+                                        剩余持仓照旧吃 `close(t−1)→close(t)`
+                                        （不是把整仓都按开盘价算）。
 POST /api/strategies/recommend          → 启动「单日策略」异步任务（目标执行日 → 信号日
                                         由后端反推；date-context 给默认执行日 / 数据状态）
 GET  /api/strategies/recommend/result   → 三档 buy/sell/hold + 两张完整持仓表：

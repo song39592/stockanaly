@@ -20,7 +20,7 @@
     "scope": {"codes_count","requested","start","end",
               "initial_capital","commission","stamp_duty","slippage",
               "min_commission","lot_size","benchmark","universe_mode",
-              "equity_model","buy_mode","per_stock_truncated","feasibility",
+              "equity_model","buy_mode","sell_mode","per_stock_truncated","feasibility",
               "position_cap","limit_open_policy","exclusion","warnings"},
               # scope.buy_mode = 买入价口径（open 隔日开盘买 = v3 现状 /
               #   limit_trigger 隔日涨停触发买 = 诊断档位，见 stats.EXEC_MODEL_LIMIT_TRIGGER）。
@@ -207,6 +207,7 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                  abnormal_filter: tuple | list | None = None,
                  max_buy_price: float | None = None,
                  buy_mode: str = stats.BUY_MODE_OPEN,
+                 sell_mode: str = stats.SELL_MODE_CLOSE,
                  scope_extra: dict | None = None,
                  progress=None) -> dict:
     """执行回测，返回标准化结果字典。异常由路由层转成错误响应。
@@ -340,7 +341,8 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                          abnormal_by_code=abnormal_by_code,
                          abnormal_filter=abnormal_filter,
                          max_buy_price=max_buy_price,
-                         buy_mode=buy_mode)
+                         buy_mode=buy_mode,
+                         sell_mode=sell_mode)
 
     trades: list[dict] = core.pop("trades", []) or []
     flags: list[str] = core.pop("flags", []) or []
@@ -484,6 +486,8 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                              else stats.EXECUTION_MODEL),
             # 买入价口径（open = 隔日开盘买；limit_trigger = 隔日涨停触发买，诊断档位）
             "buy_mode": buy_mode,
+            # 卖出价口径（close = 执行日收盘价 = v3 现状；open = 执行日开盘价）
+            "sell_mode": sell_mode,
             "per_stock_truncated": trunc_info,
             "feasibility": feas,
             "position_cap": position_cap,   # 生效的单股仓位上限（None=不限）
@@ -1478,6 +1482,7 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
                abnormal_filter: tuple | list | None = None,
                max_buy_price: float | None = None,
                buy_mode: str = stats.BUY_MODE_OPEN,
+               sell_mode: str = stats.SELL_MODE_CLOSE,
                codes_resolver=None) -> dict:
     """启动一次后台回测并**立即返回**；已有任务在跑时返回 ok=false（不排队）。
 
@@ -1577,6 +1582,7 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
                                    abnormal_filter=abnormal_filter,
                                    max_buy_price=max_buy_price,
                                    buy_mode=buy_mode,
+                                   sell_mode=sell_mode,
                                    scope_extra=scope_extra,
                                    progress=_prog)
             except base.Cancelled:

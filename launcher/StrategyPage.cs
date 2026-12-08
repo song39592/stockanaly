@@ -53,6 +53,11 @@ namespace StockPool
         //   limit_trigger 隔日涨停触发买入（信号日收盘挂涨停价条件单，执行日触板即成交）
         private ComboBox _stBuyMode;
         private static readonly string[] StBuyModeKeys = { "open", "limit_trigger" };
+        // 「卖出价口径」下拉框（诊断档位，默认执行日收盘价 = v3 现状）：
+        //   close = 执行日收盘价（信号发出后的隔日收盘价）
+        //   open  = 执行日开盘价（信号发出后的隔日开盘价）
+        private ComboBox _stSellMode;
+        private static readonly string[] StSellModeKeys = { "close", "open" };
         // 买入时滤除异动：四个独立开关，默认全关（不勾 = 与旧回测结果完全一致）。
         // 口径唯一来源在 formulas.abnormal（price/turnover/severe/near），前端只用 key。
         private CheckBox _stAbPrice, _stAbTurnover, _stAbSevere, _stAbNearPrice, _stAbNearSevere;
@@ -656,6 +661,25 @@ private void StRefreshCurStrategy()
             AddRow(b, Row(Lbl("买入价按"), _stBuyMode,
                 Mute(Lbl("诊断档位：日线分不出触板时刻 → 偏乐观，不可与上一档对比"))));
             AddRow(stack, g5b);
+
+            // ---- 「卖出价口径」（诊断档位，默认执行日收盘价；只作用于回测）----
+            // 口径在 backend_fastapi/strategies/core/stats.py：
+            //   执行日收盘价（v3 现状）/ 执行日开盘价（信号发出后的隔日开盘）。
+            // ⚠️ 选「开盘卖」时，被卖出的那部分在执行日开盘成交 → 只能吃
+            //    open(t)/close(t−1)；日线口径下等于集合竞价瞬间成交 → 偏乐观。
+            var g5c = Group("卖出价口径", out b);
+            _stSellMode = new ComboBox();
+            _stSellMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            _stSellMode.FlatStyle = FlatStyle.Flat;
+            _stSellMode.Width = 250;
+            _stSellMode.Items.AddRange(new string[] {
+                "执行日收盘价（v3 现状）",
+                "执行日开盘价（诊断口径）",
+            });
+            _stSellMode.SelectedIndex = 0;
+            AddRow(b, Row(Lbl("卖出价按"), _stSellMode,
+                Mute(Lbl("诊断档位：开盘卖=集合竞价瞬间成交 → 偏乐观，不可与上一档对比"))));
+            AddRow(stack, g5c);
 
             // ---- 买入时滤除异动（默认仅勾选 near_severe；与一字板/涨停撤单分开归因）----
             // 判定在购买执行日做，用的是上一交易日收盘后的异动状态（无前视）。
@@ -1866,6 +1890,15 @@ private void StRefreshCurStrategy()
             return StBuyModeKeys[i];
         }
 
+        /// <summary>「卖出价口径」当前档位（close / open）。
+        /// 下拉框项序与 StSellModeKeys 一一对应；取不到就回落到「执行日收盘价」（v3 现状）。</summary>
+        private string StSellMode()
+        {
+            int i = (_stSellMode == null) ? 0 : _stSellMode.SelectedIndex;
+            if (i < 0 || i >= StSellModeKeys.Length) return StSellModeKeys[0];
+            return StSellModeKeys[i];
+        }
+
         /// <summary>买入时异动过滤的四个开关 → 后端 key 列表（空 = 默认关，不改旧结果）。</summary>
         private List<string> StAbnormalFilter()
         {
@@ -2252,6 +2285,9 @@ private void StRefreshCurStrategy()
                 // 买入价口径（诊断档位）：open = 隔日开盘买（v3 现状，默认）；
                 // limit_trigger = 隔日涨停触发买入（诊断用，数字不可与 v3 直接对比）。
                 { "buy_mode", StBuyMode() },
+                // 卖出价口径（诊断档位）：close = 执行日收盘价（v3 现状，默认）；
+                // open = 执行日开盘价（诊断用，数字不可与 v3 直接对比）。
+                { "sell_mode", StSellMode() },
             };
 
             string start = StDate(_stStart) ?? "起点";

@@ -103,6 +103,27 @@ from formulas.market import equal_weight_returns
 SCHEMA_VERSION = 3
 EXECUTION_MODEL = "weight_next_open_close_strict_fill"
 
+# 🆕 卖出价口径（2026-12-08 加；**默认 close = 与 v3 逐位不变**）
+#
+# 语义：信号在 **day1 收盘**发出 → 执行日 = **day2**。卖出价取 day2 的：
+#   close = day2 **收盘价**（v3 现状：信号发出后的隔日收盘价）
+#   open  = day2 **开盘价**（信号发出后的隔日开盘价）
+#
+# ⚠️ 选 `open` 的动机：v3 的卖出价是「隔日收盘」，而涨停票的溢价通常在
+#    **次日开盘**就兑现（开盘冲高）→ 隔日收盘卖等于把兑现的溢价吐回去。
+#    ⚠️ 但这只是**动机**，不是结论 —— 是否真的更好**必须实测**（对照实验）。
+#
+# ⚠️ **这是诊断档位**：日线口径下「次日开盘卖」等价于「开盘瞬间成交」，
+#    实际开盘集合竞价可能成交不到（涨停价被抢、开盘即跌停）。
+#
+# 与 `buy_mode` **正交**：四种组合都可能，但每个组合都是**独立的绩效口径**，
+# 报告必须自证用的哪一档（`metrics.equity_model` / `buy_mode` / `sell_mode`）。
+SELL_MODE_CLOSE = "close"
+SELL_MODE_OPEN = "open"
+SELL_MODES = (SELL_MODE_CLOSE, SELL_MODE_OPEN)
+#: 非默认成交口径（买入价或卖出价变了）→ schema_version 递增，旧新报告不可直接对比。
+SCHEMA_VERSION_ALT = 4
+
 # 🆕 诊断口径：**隔日涨停触发买入**（2026-12-08 加；**默认不启用**，v3 路径逐位不变）
 #
 # 语义：信号在 day1 收盘算出 → day1 收盘后挂「涨停价」条件单 → day2 盘中触及涨停价
@@ -352,6 +373,7 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             abnormal_filter: tuple | list | None = None,
             max_buy_price: float | None = None,
             buy_mode: str = BUY_MODE_OPEN,
+            sell_mode: str = SELL_MODE_CLOSE,
             drop_warn_ratio: float = 0.5) -> dict:
     """按目标权重序列 + 收盘价序列，统计组合净值、指标与逐笔明细。
 
@@ -391,6 +413,13 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                                       → 当日不建仓）
                          ⚠️ 只改**买入价与买入可达性**，卖出价（执行日收盘价）与
                          一字板 / 撤单 / 异动 / max_buy_price 等约束**全部照旧**。
+      sell_mode          卖出价口径（**默认 close = 与 v3 逐位一致**）：
+                         close = 执行日**收盘价**（v3 现状：信号发出后的隔日收盘价）
+                         open  = 执行日**开盘价**（信号发出后的隔日开盘价）
+                         ⚠️ 选 open 时，**被卖出的那部分**在执行日开盘成交 →
+                         只能吃 open(t)/close(t−1)；剩下的持仓照旧吃 close→close。
+                         ⚠️ 这是**独立于 buy_mode 的另一个变量**，四种组合都是
+                         独立的绩效口径 → 报告靠 `metrics.sell_mode` 自证。
 
     ⚠️ `Σweight > 1` 由 base._as_signals 在信号层就抛错了，这里不再兜底归一化——
     静默归一化会把策略 bug 改写成「半仓运行」，既不可解释也极难排查。
@@ -865,7 +894,19 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         # ⚠️ 两种口径**只在这里分叉**（OC / OC_TRIGGER），其余（卖出、成本、严格成交
         #   模型、逐笔明细）完全共用 → 对照实验的唯一变量就是买入价。
         buy_ratio = OC_TRIGGER[t] if buy_mode == BUY_MODE_LIMIT_TRIGGER else OC[t]
-        gross = float((wp * R[t]).sum() + (buy_w * (buy_ratio - 1.0)).sum())
+        # 卖出价口径（close = 执行日收盘 / open = 执行日开盘）：
+        #   close：存量持仓 wp 全部吃 close(t-1)→close(t)（v3 现状）
+        #   open ：**被卖出的那部分**在 t 日开盘就成交 → 只能吃
+        #          open(t)/close(t-1) − 1；剩下的继续吃 close(t-1)→close(t)。
+        #          而 open(t)/close(t-1) = OC(t) × (1 + R(t))（开盘→收盘 × 收盘→收盘）。
+        # ⚠️ close 档退化后（拿不到开盘价 → OC=1.0）该式自动回到 R(t) → 优雅降级。
+        if sell_mode == SELL_MODE_OPEN:
+            sell_ret = OC[t] * (1.0 + R[t]) - 1.0
+            gross = float(((wp - sell_w) * R[t]).sum()
+                          + (sell_w * sell_ret).sum()
+                          + (buy_w * (buy_ratio - 1.0)).sum())
+        else:
+            gross = float((wp * R[t]).sum() + (buy_w * (buy_ratio - 1.0)).sum())
         util[t] = float(wt.sum())
         n_pos[t] = int((wt > _EPS).sum())
         turnover[t] = float(np.abs(dw).sum())
@@ -948,6 +989,14 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         flags.append(
             f"limit_trigger_price_fallback: {trigger_fallback_points} 个新建仓「交易日×票」"
             "拿不到有效涨停价，已退回收盘价口径定价；这批成交价不是涨停价。")
+    if sell_mode == SELL_MODE_OPEN:
+        # ⚠️ 卖出价口径变了 → **必须显式声明**（否则与 v3 的数字被误当同口径对比）。
+        flags.append(
+            "sell_price_open: 卖出价口径 = **执行日开盘价**（信号发出后的隔日开盘）"
+            "，而 v3 用的是执行日收盘价 → **本报告的绩效数字不可与 v3 直接对比**"
+            "（metrics.schema_version 已随之升到 4）。"
+            "⚠️ 日线口径下「开盘卖」= 开盘集合竞价瞬间成交，实际可能成交不到"
+            "（开盘即跌停 / 涨停价被抢）→ 本口径**偏乐观**。")
     if capped_points:
         flags.append(
             f"position_cap: 单股仓位上限 {cap:.2%} 生效 —— {len(capped_codes)} 只票的"
@@ -1056,7 +1105,7 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     trades, per_stock, closed_all = _build_trades(
         codes, common, W, dw_all, amt_all, nav, raw_by_code or {},
         lot_size, commission, stamp_duty, slippage, min_commission,
-        buy_mode=buy_mode)
+        buy_mode=buy_mode, sell_mode=sell_mode)
 
     # `eff` = **已平仓**的持仓段（不含 mark-to-market 的未平仓段）。
     # ⚠️ 这里**不能**再按 `shares > 0` 过滤：净值是权重口径、根本不模拟股数，
@@ -1104,16 +1153,21 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         broke_idx = nav_zero_idx
 
     metrics = {
-        "schema_version": SCHEMA_VERSION,
+        # ⚠️ **schema_version 随成交口径走**：默认口径（隔日开盘买 + 隔日收盘卖）
+        #    保持 3 → 历史 v3 报告仍可比；任一成交价变更 → 4（旧新不可直接对比）。
+        "schema_version": (SCHEMA_VERSION
+                           if (buy_mode == BUY_MODE_OPEN and sell_mode == SELL_MODE_CLOSE)
+                           else SCHEMA_VERSION_ALT),
         # 口径标识：信号日次日开盘买 / 次日收盘卖 + 一字板买不进即空仓 /
         # 跌停卖不出即延后清仓 → 净值已含这些约束。整手 / 停牌仍只影响明细可行性。
-        # ⚠️ 成交价模型随 buy_mode 变（新口径 = 隔日涨停触发买入）→ 报告必须能自证
-        #    用的哪一档，否则新旧数字会被误当成同口径对比。
+        # ⚠️ 成交价模型随 buy_mode / sell_mode 变 → 报告必须能自证用的哪一档，
+        #    否则新旧数字会被误当成同口径对比。
         "equity_model": (EXEC_MODEL_LIMIT_TRIGGER
                          if buy_mode == BUY_MODE_LIMIT_TRIGGER else EXECUTION_MODEL),
         "execution_model": (EXEC_MODEL_LIMIT_TRIGGER
                             if buy_mode == BUY_MODE_LIMIT_TRIGGER else EXECUTION_MODEL),
         "buy_mode": buy_mode,
+        "sell_mode": sell_mode,
         "total_return": total_return,
         "annual_return": ann,          # ⚠️ 不能 float(ann)：净值非正时 ann 是 None
         "max_drawdown": max_dd,
@@ -1242,7 +1296,7 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
 
 def _build_trades(codes, common, W, dw_all, amt_all, nav, raw_by_code,
                   lot_size, commission, stamp_duty, slippage, min_commission,
-                  buy_mode=BUY_MODE_OPEN):
+                  buy_mode=BUY_MODE_OPEN, sell_mode=SELL_MODE_CLOSE):
     """逐笔「一买一卖」明细 + 逐票汇总（现金流归因，与 equity 同一套成本公式）。
 
     `amt_all` 是 compute() 已按执行日口径算好的金额（正=开盘买入 / 负=收盘卖出），
@@ -1361,10 +1415,13 @@ def _build_trades(codes, common, W, dw_all, amt_all, nav, raw_by_code,
             amt = abs(float(amt_all[t, j]))
             is_buy = d > _EPS
             # 买入按执行日开盘价（v3）或执行日涨停价（涨停触发口径）；
-            # 卖出按执行日收盘价；缺价时退回 close，
-            # compute() 已对这种退化计数并告警，这里只负责不静默造出一个假价格。
+            # 卖出按执行日收盘价（默认）或执行日开盘价（sell_mode=open）；
+            # 缺价时退回 close，compute() 已对这种退化计数并告警，
+            # 这里只负责不静默造出一个假价格。
             if is_buy and buy_mode == BUY_MODE_LIMIT_TRIGGER and raw_limit_up is not None:
                 px_src = raw_limit_up
+            elif (not is_buy) and sell_mode == SELL_MODE_OPEN and raw_open is not None:
+                px_src = raw_open
             else:
                 px_src = (raw_open if is_buy and raw_open is not None else raw_close)
             px = None
