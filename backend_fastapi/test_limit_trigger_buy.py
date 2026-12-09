@@ -107,11 +107,14 @@ class TestBuyModeIsolation(unittest.TestCase):
                              buy_mode=buy_mode, **kw)
 
     def test_default_path_unchanged(self):
-        """不给 buy_mode → 与显式 open 完全一致，且 equity_model 是 v3。"""
+        """不给 buy_mode → 与显式 open 完全一致，且口径标记是默认档。"""
         a = self._run(None)
         b = self._run(stats.BUY_MODE_OPEN)
-        self.assertEqual(a["metrics"]["equity_model"], stats.EXECUTION_MODEL)
-        self.assertEqual(a["metrics"]["execution_model"], stats.EXECUTION_MODEL)
+        want_version, want_model = stats.execution_profile(
+            stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN)
+        self.assertEqual(a["metrics"]["equity_model"], want_model)
+        self.assertEqual(a["metrics"]["execution_model"], want_model)
+        self.assertEqual(a["metrics"]["schema_version"], want_version)
         self.assertEqual(a["metrics"]["buy_mode"], stats.BUY_MODE_OPEN)
         np.testing.assert_array_equal(np.array(a["equity"]), np.array(b["equity"]))
         for key in ("total_return", "sharpe", "max_drawdown", "num_trades_eff",
@@ -121,8 +124,15 @@ class TestBuyModeIsolation(unittest.TestCase):
     def test_new_mode_is_marked_in_metrics(self):
         """新档位必须自证口径（否则新旧数字会被误当同口径对比）。"""
         out = self._run(stats.BUY_MODE_LIMIT_TRIGGER)
-        self.assertEqual(out["metrics"]["equity_model"], stats.EXEC_MODEL_LIMIT_TRIGGER)
+        want_version, want_model = stats.execution_profile(
+            stats.BUY_MODE_LIMIT_TRIGGER, stats.SELL_MODE_OPEN)
+        self.assertEqual(out["metrics"]["equity_model"], want_model)
+        self.assertEqual(out["metrics"]["schema_version"], want_version)
         self.assertEqual(out["metrics"]["buy_mode"], stats.BUY_MODE_LIMIT_TRIGGER)
+        # ⚠️ 与默认档的版本号必须不同（两个口径的数字不可直接对比）
+        self.assertNotEqual(
+            want_version,
+            stats.execution_profile(stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN)[0])
         self.assertIn("limit_trigger", out)
         # 诊断口径的已知近似必须显式声明在 flags 里
         joined = " ".join(out.get("flags") or [])

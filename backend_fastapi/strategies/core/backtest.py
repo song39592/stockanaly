@@ -11,9 +11,11 @@
     4. 构造 StrategyContext 交给 base.run —— 策略内部自行拉取所需字段；
     5. 经 base.signals_to_positions 把扁平信号（含 code）转成「目标仓位序列」；
     6. 把收盘价与 raw OHLCV 交给 stats.compute 做净值与指标统计
-       （信号日隔日执行：买入=执行日开盘价、卖出=执行日收盘价）。
+       （显式资金+股数口径：信号日隔日执行，买入=卖出=执行日开盘价，
+        目标股数按开盘价换算，每个执行日再平衡到当日目标权重）。
 
-返回结构（前后端契约，metrics.schema_version = 3）：
+返回结构（前后端契约，metrics.schema_version = 5 / equity_model =
+shares_cash_next_open_open_strict_fill）：
   {
     "ok": True,
     "strategy": {"id","name","params","version"},
@@ -22,8 +24,8 @@
               "min_commission","lot_size","benchmark","universe_mode",
               "equity_model","buy_mode","sell_mode","per_stock_truncated","feasibility",
               "position_cap","limit_open_policy","exclusion","warnings"},
-              # scope.buy_mode = 买入价口径（open 隔日开盘买 = v3 现状 /
-              #   limit_trigger 隔日涨停触发买 = 诊断档位，见 stats.EXEC_MODEL_LIMIT_TRIGGER）。
+              # scope.buy_mode = 买入价口径（open 隔日开盘买 = **默认档** /
+              #   limit_trigger 隔日涨停触发买 = 诊断档位，见 stats.EXECUTION_PROFILES）。
               # scope.exclusion = 范围口径明细：剔除特征只数（dropped）+ **注入判定**
               #   结论（available_count 可注入只数 / skipped_insufficient 区间内行情
               #   不足剔除只数 / window 实际取数区间）—— 口径在股票池层。
@@ -42,14 +44,20 @@
                 num_trades_eff, weight_change_count, avg_positions, max_positions,
                 turnover_annual, avg_holding_days, capital_utilization,
                 return_per_utilized_capital, benchmark_return,
-                alpha, beta, ir, tracking_error},
-    "per_stock": [{"code","name","pnl","total_return","trades","closed"}, ...],
+                alpha, beta, ir, tracking_error,
+                schema_version, equity_model, buy_mode, sell_mode,
+                cash_capped_buys, cash_capped_shares, cash_blocked_buys,
+                no_raw_price_codes},
+    "per_stock": [{"code","name","pnl","total_return","trades","closed",
+                   "buy_date","sell_date","ret","grayp"}, ...],
                    # 降序**双向**截断（头部+尾部），元信息见 scope.per_stock_truncated
     "trades": [{"code","name","buy_date","buy_price","sell_date","sell_price",
-                "ret","pnl","cost","holding_days","open", ...}, ...],
+                "ret","pnl","cost","holding_days","open","shares", ...}, ...],
                # 逐笔「一买一卖」明细，**内联下发**（前端表格一行一笔成交）。
-               # buy_date / sell_date 都是**执行日**；buy_price = 执行日未复权开盘价，
-               # sell_price = 执行日未复权收盘价。
+               # buy_date / sell_date 都是**执行日**；buy_price = 卖出价 =
+               # 执行日未复权**开盘价**（默认档）。
+               # ⚠️ buy_notional = 股数 × 成交价（真实成交额；旧权重口径下它是
+               #   目标金额，与 shares×price 对不上 —— 实测中位差 629 元/笔）。
                # 上限 stats.MAX_TRADES_RESPONSE 笔，按买入日期倒序取最近的；
                # trades_total = 真实总笔数，trades_truncated = 被丢掉的笔数
                #（截断必须标注，否则等于静默改数据）。
@@ -207,7 +215,7 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                  abnormal_filter: tuple | list | None = None,
                  max_buy_price: float | None = None,
                  buy_mode: str = stats.BUY_MODE_OPEN,
-                 sell_mode: str = stats.SELL_MODE_CLOSE,
+                 sell_mode: str = stats.SELL_MODE_OPEN,
                  scope_extra: dict | None = None,
                  progress=None) -> dict:
     """执行回测，返回标准化结果字典。异常由路由层转成错误响应。
@@ -328,6 +336,15 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
             abnormal_by_code = {}
     _prog.finish()
 
+    # 阶段 4b：除权除息明细（显式股数口径需要）。
+    # 持仓市值 = 股数 × 未复权价 → 除权日「10 送 3」必须同步加股、派现，
+    # 否则市值在除权日凭空跳变（看起来像亏损，实际是股票变多了）。
+    ex_dividend_by_code: dict = {}
+    try:
+        ex_dividend_by_code = data.load_dividends_for(list(changed), start, end)
+    except Exception as exc:               # noqa: BLE001 - 取不到不该拖垮回测
+        errors.append(f"除权明细取数失败：{type(exc).__name__}: {exc}")
+
     # 阶段 5：统计与写报告（这一段不可细分 → 进度停在本阶段起点）。
     _prog.begin("stats")
     core = stats.compute(positions, close_by_code, initial_capital=initial_capital,
@@ -342,7 +359,8 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                          abnormal_filter=abnormal_filter,
                          max_buy_price=max_buy_price,
                          buy_mode=buy_mode,
-                         sell_mode=sell_mode)
+                         sell_mode=sell_mode,
+                         ex_dividend_by_code=ex_dividend_by_code)
 
     trades: list[dict] = core.pop("trades", []) or []
     flags: list[str] = core.pop("flags", []) or []
@@ -481,12 +499,13 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                 "listing_date_fallback": scope_extra.get("listing_date_fallback"),
                 "listing_date_unknown": scope_extra.get("listing_date_unknown"),
             },
-            "equity_model": (stats.EXEC_MODEL_LIMIT_TRIGGER
-                             if buy_mode == stats.BUY_MODE_LIMIT_TRIGGER
-                             else stats.EXECUTION_MODEL),
+            # ⚠️ 成交模型标识的**唯一实现**在 stats.execution_profile：
+            #    报告与统计层必须用同一份映射（各写一份 → 报告自证的口径
+            #    与实际算出来的数字对不上，两份报告静默错配）。
+            "equity_model": stats.execution_profile(buy_mode, sell_mode)[1],
             # 买入价口径（open = 隔日开盘买；limit_trigger = 隔日涨停触发买，诊断档位）
             "buy_mode": buy_mode,
-            # 卖出价口径（close = 执行日收盘价 = v3 现状；open = 执行日开盘价）
+            # 卖出价口径（open = 执行日开盘价 = 默认；close = 执行日收盘价 = 备选档）
             "sell_mode": sell_mode,
             "per_stock_truncated": trunc_info,
             "feasibility": feas,
@@ -1482,7 +1501,7 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
                abnormal_filter: tuple | list | None = None,
                max_buy_price: float | None = None,
                buy_mode: str = stats.BUY_MODE_OPEN,
-               sell_mode: str = stats.SELL_MODE_CLOSE,
+               sell_mode: str = stats.SELL_MODE_OPEN,
                codes_resolver=None) -> dict:
     """启动一次后台回测并**立即返回**；已有任务在跑时返回 ok=false（不排队）。
 

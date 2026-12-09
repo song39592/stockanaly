@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""「卖出价口径（执行日开盘价）」的回归测试。
+"""「卖出价口径（执行日开盘价 / 收盘价）」的回归测试。
 
 三条底线：
-  1. **默认路径逐位不变**：`sell_mode` 不给（= close）时，净值 / 指标 / 逐笔
-     与改动前**完全一致** —— 这是「不影响现有统计方法」的硬保证。
-  2. **卖出价确实取执行日开盘价**（逐笔明细里 sell_price == 卖出日 open）。
-  3. **收益口径正确**：卖出在开盘 → 被卖出的那部分吃 open(t)/close(t−1)，
-     剩余持仓照旧吃 close(t−1)→close(t)；不是把整仓都按开盘价算。
+  1. **默认路径自证口径**：默认档 = 开盘买 + **开盘卖**（显式资金+股数引擎），
+     报告必须带 `schema_version` / `equity_model` / `sell_mode` 三重标识；
+  2. **卖出价确实取执行日开盘价**（逐笔明细里 sell_price == 卖出日 open）；
+  3. **两档数值必须不同**（否则说明 sell_mode 没生效）。
+  4. **两档不可直接对比**：schema_version 必须不同（版本号不同 = 口径不同）。
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def _bars(days, opens, highs, lows, closes):
 
 
 class TestSellModeIsolation(unittest.TestCase):
-    """默认口径（close）逐位不变。"""
+    """卖出价口径：默认 open（开盘卖），close 为备选档。"""
 
     def _run(self, sell_mode=None):
         days = pd.Index([f"2024-01-{i:02d}" for i in range(1, 9)])
@@ -52,27 +52,37 @@ class TestSellModeIsolation(unittest.TestCase):
         return stats.compute(positions, close_by_code, raw_by_code=raw,
                              sell_mode=sell_mode, **kw)
 
-    def test_default_path_unchanged(self):
-        """不给 sell_mode → 与显式 close 完全一致，且口径标记是 v3。"""
+    def test_default_is_open_mode(self):
+        """不给 sell_mode → 默认档 = 开盘卖，且口径标记自证。"""
         a = self._run(None)
-        b = self._run(stats.SELL_MODE_CLOSE)
+        b = self._run(stats.SELL_MODE_OPEN)
+        self.assertEqual(a["metrics"]["sell_mode"], stats.SELL_MODE_OPEN)
         self.assertEqual(a["metrics"]["equity_model"], stats.EXECUTION_MODEL)
-        self.assertEqual(a["metrics"]["sell_mode"], stats.SELL_MODE_CLOSE)
-        self.assertEqual(a["metrics"]["schema_version"], stats.SCHEMA_VERSION)
+        want_version, want_model = stats.execution_profile(
+            stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN)
+        self.assertEqual(a["metrics"]["schema_version"], want_version)
+        self.assertEqual(a["metrics"]["equity_model"], want_model)
+        # 默认路径与显式 open 逐位一致
         np.testing.assert_array_equal(np.array(a["equity"]), np.array(b["equity"]))
         for key in ("total_return", "sharpe", "max_drawdown", "num_trades_eff"):
             self.assertEqual(a["metrics"][key], b["metrics"][key], f"{key} 不该变")
 
-    def test_open_mode_marked(self):
-        """新档位必须自证口径（schema_version 递增 + sell_mode 字段 + flags 声明）。"""
-        out = self._run(stats.SELL_MODE_OPEN)
-        self.assertEqual(out["metrics"]["sell_mode"], stats.SELL_MODE_OPEN)
-        self.assertEqual(out["metrics"]["schema_version"], stats.SCHEMA_VERSION_ALT)
+    def test_close_mode_marked_as_non_default(self):
+        """备选档（收盘卖）必须与默认档**版本号不同**（否则会被误当同口径对比）。"""
+        out = self._run(stats.SELL_MODE_CLOSE)
+        self.assertEqual(out["metrics"]["sell_mode"], stats.SELL_MODE_CLOSE)
+        want_version, _ = stats.execution_profile(
+            stats.BUY_MODE_OPEN, stats.SELL_MODE_CLOSE)
+        self.assertEqual(out["metrics"]["schema_version"], want_version)
+        self.assertNotEqual(
+            want_version,
+            stats.execution_profile(stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN)[0],
+            "两档的 schema_version 必须不同（旧新不可直接对比）")
         joined = " ".join(out.get("flags") or [])
-        self.assertIn("sell_price_open", joined, "卖出价口径变更必须显式声明")
+        self.assertIn("sell_price_close", joined, "非默认档必须显式声明")
 
     def test_sell_price_is_open_of_sell_day(self):
-        """卖出价 = 卖出日的**开盘价**（不是收盘价）。"""
+        """默认档：卖出价 = 卖出日的**开盘价**（不是收盘价）。"""
         out = self._run(stats.SELL_MODE_OPEN)
         trades = out.get("trades") or []
         self.assertTrue(trades, "应有一笔已平仓交易")
@@ -83,7 +93,7 @@ class TestSellModeIsolation(unittest.TestCase):
         self.assertAlmostEqual(float(t["sell_price"]), 10.9, places=4)
 
     def test_close_mode_sell_price_is_close(self):
-        """默认档：卖出价 = 卖出日收盘价。"""
+        """备选档：卖出价 = 卖出日收盘价。"""
         out = self._run(stats.SELL_MODE_CLOSE)
         trades = out.get("trades") or []
         self.assertTrue(trades)

@@ -95,13 +95,14 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 | 行情取数 + 周期合样 | `core/kline_service.py` | `indicators/data.py`、`strategies/core/data.py` |
 | 日→周/月 合样 | `core/periods.py` | `core/kline_service.py`、`indicators/rps_data.py` |
 | 行情存储与复权现算 | `core/price_store.py` | `core/price_service.py`、`core/kline_service.py` |
+| 名称名单 / 全市场代码表（`stock_meta`） | `core/price_store.py` | 本地优先、取到就落盘（纪律见 `backend-conventions.md` §三）；⚠️ 名单是**当前**快照 → 历史 ST 查不出 |
 | 指数清单 + 「是不是指数」判定 | `core/indices.py` | `core/kline_service.py`（取数分流）、`features/history/routes.py`（校验）、前端搜索联想（清单走 `/api/history/indices`，不硬编码） |
 | 通达信本地日线读取 | `core/tdx_reader.py` | `core/price_service.py`、`features/download/service.py` |
 | 数据目录解析 / 迁移 | `core/config.py` / `core/storage.py` | `main.py`、`features/system/routes.py` |
 | 完整性签名 + 密钥密封 | `core/crypto.py` + `core/dpapi.py` | `core/db.py`、`features/system/integrity.py` |
 | 日志 | `core/logutil.py` | 全仓 |
 | 指标 / 策略共用的纯计算 | `formulas/` | `indicators/*`、`strategies/*` |
-| 涨跌停幅度 / 涨停价 / 一字板 / **炸板**判定（统计层 + 策略层共用） | `core/limit_price.py` | `strategies/core/stats.py`（可行性判定 + 严格成交模型）、`strategies/jwzz_cross_safe.py`（跳过炸板买入）。⚠️ **别在策略里再抄一份涨停判定**；⚠️ 既存第二份：`features/stock/profile.py` 的涨停连板统计自带一份（**含北交所 30%**）→ 默认范围剔除北交所，回测不受影响 |
+| 涨跌停幅度 / 涨停价 / 一字板 / **炸板**判定（统计层 + 策略层共用） | `core/limit_price.py` | `strategies/core/stats.py`（可行性判定 + 严格成交模型）、`strategies/jwzz_cross_safe.py`（跳过炸板买入）。⚠️ **别在策略里再抄一份涨停判定**；⚠️ 既存第二份：`features/stock/profile.py` 的涨停连板统计自带一份（**含北交所 30%**）→ 默认范围剔除北交所，回测不受影响；⚠️ **幅度按现行口径 → 历史 ST（5%）判不出涨停**，展开与实测数字见 `docs/engineering-standards.md` §四 |
 | 指标数值基准 | `indicators/_golden.json` | `test_indicators_golden.py` |
 | 回测范围口径（剔除规则 / 判定基准日 / 市值） | `strategies/core/universe.py` | `strategies_routes.py`（只调 `spec_from_request`） |
 | 数据库表结构 | `docs/database.md` | 建表代码在 `core/db.py` / `core/price_store.py` |
@@ -131,7 +132,6 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
   全量覆盖度走 `coverage_stats()`，**不要**把全扫塞进 `detect()`。
   覆盖度里的「最新日」以**众数**（`last_mode`）为准而非最大日期（刚下载完常见「只有 1 只
   更新到今天」，按 max 显示既难看又误导）。
-- `indicators/_golden.json` —— 指标数值基准（见 `backend-conventions.md` §二）。
 
 ## 七、后端插件包（指标 / 策略 / 筹码）
 
@@ -145,5 +145,3 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
   单元测试还得伪造 attrs 才能跑。
 - ⚠️ `indicators/` 下的 .py 会被 `__init__.py` **自动 import**：非指标模块（如 `golden.py`）
   必须列进 `_EXCLUDE`，否则会在包加载时顺手执行一遍。
-
-> 同一事实只允许有**一处**权威表述；「哪份文档说了算 / 何时同步」→ `docs-sync.md` 第二节与第四节。

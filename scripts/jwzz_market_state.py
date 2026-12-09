@@ -5,7 +5,7 @@
    不重跑回测 → 与产品口径完全一致。
    口径自证：强制校验所有报告的 `spec_version` / `spec_signature` 同版，不同版直接退出。
 
-回答的问题（见 docs/jwzz-backtest-2026-11-16.md §五.3）：
+回答的问题（见 docs/archive/jwzz-backtest-2026-11-16.md §五.3，已归档作废）：
     大盘涨的时候，top_n 该多还是少？
 
 用法：

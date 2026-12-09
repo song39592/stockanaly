@@ -7,8 +7,9 @@ enabled: true
 # 回测实验纪律
 
 > 只管「要跑实验时」怎么跑。读已落盘报告见 `report-analysis.md`。
-> 展开佐例与数字 → `docs/backtest-credibility.md`；JWZZ 结论与数字（唯一权威）→
-> `docs/jwzz-backtest-2026-11-16.md`；报告字段 → `backend_fastapi/README.md`。
+> 展开佐例与数字 → `docs/backtest-credibility.md`；报告字段 → `backend_fastapi/README.md`。
+> ⚠️ **JWZZ 族现无权威结论文档** —— 旧口径结论已作废归档（`docs/archive/jwzz-*`）
+> → **重跑前勿引用旧数字**（现状与目录地图见 `docs/README.md`）。
 
 ## 一、执行路径
 
@@ -41,8 +42,7 @@ enabled: true
 |---|---|
 | 实验收益远高于生产口径 | 漏 `raw_by_code`，结果作废 |
 | 同参数两次不同 | 引擎不确定，先修引擎 |
-| 打乱排序收益几乎不变 | 排序无价值（先排 bug） |
-| 打乱排序收益掉一个数量级 | 排序是真 alpha |
+| 打乱排序收益几乎不变 / 掉一个数量级 | 排序无价值（先排 bug）/ 排序是真 alpha |
 | 换池差两个数量级 | 单次结果是抽样产物 |
 | 换区间夏普大幅下滑 | 行情依赖，做状态过滤 |
 | 勾了剔除却不在 `dropped` | 外部数据没取到 → 停止，别当「本来就没有」 |

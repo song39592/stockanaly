@@ -247,12 +247,17 @@ class TestEnginePolicy(unittest.TestCase):
                 **kw,
             )
         self.assertEqual(r["limit_open"]["canceled_builds"], 1)
-        # BBB 在 d2 正常建成（权重 0.5 → 50000）；若发生重分配会被抬到 1.0（100000）
+        # BBB 在 d2 正常建成。
+        # ⚠️ 新引擎口径（显式股数）：目标股数 = floor(权重 × 开盘口径净值 ÷ 成交价 ÷ 整手) × 整手
+        #   = floor(0.5 × 100000 ÷ 10.20 ÷ 100) × 100 = 4900 股 → 4900 × 10.20 = 49980 元
+        #   （不足一手的余款留在现金里 → 不是整 50000）
+        #   若发生**重分配**（撤单的额度给 BBB）→ 权重变 1.0 → 金额约 99960 → 这里必挂
         bbb = [t for t in r["trades"] if t["code"] == CODE2]
         self.assertEqual(len(bbb), 1)
         self.assertEqual(bbb[0]["buy_date"], DATES[1])
-        self.assertAlmostEqual(bbb[0]["buy_notional"], 50000.0, places=4,
-                               msg="BBB 权重被抬高 = 撤单的额度被重分配了")
+        self.assertAlmostEqual(bbb[0]["buy_notional"], 4900 * 10.20, places=4)
+        self.assertLess(bbb[0]["buy_notional"], 60000.0,
+                        msg="BBB 权重被抬高 = 撤单的额度被重分配了")
         # AAA：撤单当天没成交，次日重试才建成（权重仍是 0.5，不是 1.0）
         aaa = [t for t in r["trades"] if t["code"] == CODE]
         self.assertEqual(len(aaa), 1)

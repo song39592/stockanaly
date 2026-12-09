@@ -56,14 +56,32 @@ DATES = ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]
 CODE = "000001"
 
 
+def _bars(closes):
+    """把收盘价序列做成 raw K 线（open = high = low = close）。
+
+    ⚠️ **新引擎（显式资金+股数）必须有 raw 价才能成交**：
+    成交价取的是**执行日开盘价**，没有 raw 就没有成交价 → 引擎不造价、
+    当日不成交（并显式告警 `no_raw_price`）。
+    本文件测的是「破产标记」与「归因日期」两件事，与价格路径无关 →
+    取 open = close 让期望值可手算。
+    """
+    return pd.DataFrame({
+        "open": list(closes), "high": list(closes), "low": list(closes),
+        "close": list(closes), "volume": [1000.0] * len(closes),
+    }, index=pd.Index(DATES))
+
+
 def _run(positions, closes, *, signal_meta=None, ruin_threshold=None,
-         initial_capital=100000.0, commission=0.0, min_commission=0.0):
+         initial_capital=100000.0, commission=0.0, min_commission=0.0,
+         lot_size=100):
     return stats.compute(
         {CODE: pd.Series(positions, index=pd.Index(DATES), dtype=float)},
         {CODE: pd.Series(closes, index=pd.Index(DATES), dtype=float)},
+        raw_by_code={CODE: _bars(closes)},
         initial_capital=initial_capital,
         commission=commission, stamp_duty=0.0, slippage=0.0,
         min_commission=min_commission,
+        lot_size=lot_size,
         signal_meta=signal_meta or {},
         ruin_threshold=ruin_threshold,
     )
@@ -79,7 +97,8 @@ class TestBankruptFlag(unittest.TestCase):
         净值变负的机制：最低佣金 900 元 > 卖出时那笔的净值 → 净值被扣成负数。
         """
         out = _run([0.0, 1.0, 0.0, 0.0, 0.0], [100.0] * 5,
-                   initial_capital=1000.0, commission=0.0003, min_commission=900.0)
+                   initial_capital=1000.0, commission=0.0003, min_commission=900.0,
+                   lot_size=0)
         m = out["metrics"]
         self.assertLess(min(out["equity"]), 0.0, "前提：净值确实转负了")
         self.assertTrue(m["bankrupt"], "净值已转负，bankrupt 必须为 true")
@@ -123,7 +142,7 @@ class TestBankruptFlag(unittest.TestCase):
         """
         out = _run([0.0, 1.0, 0.0, 0.0, 0.0], [100.0] * 5,
                    initial_capital=1000.0, commission=0.0003, min_commission=900.0,
-                   ruin_threshold=0.0)
+                   ruin_threshold=0.0, lot_size=0)
         m = out["metrics"]
         self.assertTrue(m["bankrupt"])
         self.assertTrue(m["bankrupt_truncated"])
@@ -138,7 +157,8 @@ class TestBankruptFlag(unittest.TestCase):
         否则读者只看到 total_return=-897% 这样的数字，不知道它已失真。
         """
         out = _run([0.0, 1.0, 0.0, 0.0, 0.0], [100.0] * 5,
-                   initial_capital=1000.0, commission=0.0003, min_commission=900.0)
+                   initial_capital=1000.0, commission=0.0003, min_commission=900.0,
+                   lot_size=0)
         joined = " ".join(out["flags"])
         self.assertIn("nav_negative", joined)
         self.assertIn("不可用于横向对比", joined)

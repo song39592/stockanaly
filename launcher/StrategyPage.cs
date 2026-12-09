@@ -56,11 +56,11 @@ namespace StockPool
         private Label _stBuyModeHint;
         private int _stBuyModeBeforeReseal;      // 进入「涨停条件单」前的买入口径
         private bool _stBuyModeLockedByReseal;   // 当前是否因「涨停条件单」而锁定
-        // 「卖出价口径」下拉框（诊断档位，默认执行日收盘价 = v3 现状）：
-        //   close = 执行日收盘价（信号发出后的隔日收盘价）
-        //   open  = 执行日开盘价（信号发出后的隔日开盘价）
+        // 「卖出价口径」下拉框（默认执行日开盘价 = 与后端默认档一致）：
+        //   open  = 执行日开盘价（默认；卖出所得当日即可用 → 同日买卖无前视）
+        //   close = 执行日收盘价（备选档；卖出所得当日收盘才到账）
         private ComboBox _stSellMode;
-        private static readonly string[] StSellModeKeys = { "close", "open" };
+        private static readonly string[] StSellModeKeys = { "open", "close" };
         // 买入时滤除异动：四个独立开关，默认全关（不勾 = 与旧回测结果完全一致）。
         // 口径唯一来源在 formulas.abnormal（price/turnover/severe/near），前端只用 key。
         private CheckBox _stAbPrice, _stAbTurnover, _stAbSevere, _stAbNearPrice, _stAbNearSevere;
@@ -671,8 +671,8 @@ private void StRefreshCurStrategy()
             _stSellMode.FlatStyle = FlatStyle.Flat;
             _stSellMode.Width = 250;
             _stSellMode.Items.AddRange(new string[] {
-                "执行日收盘价",
                 "执行日开盘价",
+                "执行日收盘价",
             });
             _stSellMode.SelectedIndex = 0;
             AddRow(b, Row(Lbl("卖出价按"), _stSellMode, Lbl("")));
@@ -1908,8 +1908,8 @@ private void StRefreshCurStrategy()
             return StBuyModeKeys[i];
         }
 
-        /// <summary>「卖出价口径」当前档位（close / open）。
-        /// 下拉框项序与 StSellModeKeys 一一对应；取不到就回落到「执行日收盘价」（v3 现状）。</summary>
+        /// <summary>「卖出价口径」当前档位（open / close）。
+        /// 下拉框项序与 StSellModeKeys 一一对应；取不到就回落到「执行日开盘价」（默认档）。</summary>
         private string StSellMode()
         {
             int i = (_stSellMode == null) ? 0 : _stSellMode.SelectedIndex;
@@ -2303,8 +2303,8 @@ private void StRefreshCurStrategy()
                 // 买入价口径（诊断档位）：open = 隔日开盘买（v3 现状，默认）；
                 // limit_trigger = 隔日涨停触发买入（诊断用，数字不可与 v3 直接对比）。
                 { "buy_mode", StBuyMode() },
-                // 卖出价口径（诊断档位）：close = 执行日收盘价（v3 现状，默认）；
-                // open = 执行日开盘价（诊断用，数字不可与 v3 直接对比）。
+                // 卖出价口径：open = 执行日开盘价（默认，与后端默认档一致）；
+                // close = 执行日收盘价（备选档；卖出所得当日收盘才到账）。
                 { "sell_mode", StSellMode() },
             };
 

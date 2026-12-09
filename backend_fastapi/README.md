@@ -76,11 +76,19 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                        百分比折算，仅为旧消费方保底，别再用它算比例。
                                        回测预检一次取齐标准列 → 策略取数命中缓存，
                                        全市场少读一轮盘（实测约省 26%）。
-                                       成交口径 v3（schema_version=3 / metrics.equity_model=
-                                       weight_next_open_close_strict_fill）：信号在收盘算出，
-                                       **下一交易日执行**；买入价=执行日未复权开盘价，
-                                       卖出价=执行日未复权收盘价，存量持仓吃收盘到收盘收益。
-                                       ⚠️ v2（信号日收盘成交）报告与 v3 **不可直接对比**。
+                                       成交口径 v5（schema_version=5 / metrics.equity_model=
+                                       shares_cash_next_open_open_strict_fill）：**显式资金+股数**
+                                       口径 —— 持仓记实际股数、现金记真实余额、净值 =
+                                       现金 + Σ 股数 × 未复权收盘价。信号在收盘算出，
+                                       **下一交易日执行**；买入价 = 卖出价 = 执行日未复权
+                                       **开盘价**（同一价格点 → 卖出所得当日即可用，
+                                       同日买卖严格无前视）；目标股数按**开盘价**换算
+                                       （目标市值与成交价同一基准）；每个执行日都把组合
+                                       **再平衡到当日目标权重**。整手约束在成交时生效，
+                                       不足一手的余款留在现金里。⚠️ v3/v4（权重口径）
+                                       报告与 v5 **不可直接对比** —— 净值逐位改变。
+                                       ⚠️ 卖出所得**当日收盘才到账**的备选档（sell_mode=close）
+                                       另有自己的 schema_version（见 metrics.sell_mode）。
                                        metrics.bankrupt = **这次回测爆仓了**（阈值截断**或**
                                         净值真的跌到 ≤ 0，取较早的）——**无条件判定**，
                                         与是否启用 ruin_threshold 无关。⚠️ 旧实现把检测
@@ -100,7 +108,7 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                         这些建仓没有成交，故不在 trades 明细里；
                                         展示层逐条列进成交明细表：收益 0、备注「买不进」）
                                        scope.feasibility.sell_deferrals = **清仓延后明细**
-                                       （隔日一字跌停 → 卖不出；顺延到开板那天按**收盘价**卖出，
+                                       （隔日一字跌停 → 卖不出；顺延到开板那天按**开盘价**卖出，
                                         带计划清仓日 / 实际卖出日 / 卖出价 / 被挡天数；
                                         展示层并进成交明细那一行的备注列，不另开表）
                                        data_errors = **逐票**列出被跳过/失败的标的（取数失败、
@@ -195,50 +203,49 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                         逐条明细在 scope.feasibility.build_failures，
                                         reason = price_above_max。
                                        scope.buy_mode + **limit_trigger** =
-                                        请求体可选 `buy_mode`（API 默认 `open` =
-                                        隔日开盘买入 = v3 现状，**与旧回测逐位一致**）：
-                                        open         隔日**开盘价**买入（现状口径）
-                                        limit_trigger 隔日**涨停价**买入 —— 语义是
-                                        「信号日收盘挂出涨停价条件单，执行日盘中触及
-                                        涨停价即成交」；未触及涨停价 → 条件单不触发
-                                        → 当日不建仓；一字板（板上全是买单）→ 买不进。
-                                        ⚠️ **诊断档位**：日线只有 OHLC，**分不出盘中
-                                        触板时刻**，把「当天触及过涨停价」当成「在涨停价
-                                        成交」→ **高估可达性**（实盘里「触及但整封死」的
-                                        部分其实买不进）。仅用于回答「若改成涨停条件单买入，
-                                        数字会差多少」，**不可用于生产结论**、不可与
-                                        open 档数字直接对比。
-                                        metrics.equity_model / execution_model 会随之变成
-                                        `weight_next_limit_trigger_strict_fill`（自证口径）；
-                                        limit_trigger.missed_builds / missed_weight =
-                                        条件单未触发的建仓次数（**按交易日×票计**，引擎
-                                        每日重试，与一字板拦截同一套语义）与目标权重合计；
-                                        price_fallback_points = 拿不到涨停价而退回收盘价
-                                        口径的次数；逐条明细在
-                                        scope.feasibility.build_failures，
-                                        reason = limit_trigger_missed（与 limit_up 物理
-                                        拦截、limit_open_cancel 策略撤单分开归因）。
-                                        一字板 / 撤单 / 异动 / max_buy_price 等既有约束
-                                        **全部照旧生效**，本档位只改买入价与买入可达性，
-                                        卖出价仍是执行日收盘价。
+                                       请求体可选 `buy_mode`（API 默认 `open` =
+                                       隔日开盘买入 = **默认档**）：
+                                       open         隔日**开盘价**买入（默认档）
+                                       limit_trigger 隔日**涨停价**买入 —— 语义是
+                                       「信号日收盘挂出涨停价条件单，执行日盘中触及
+                                       涨停价即成交」；未触及涨停价 → 条件单不触发
+                                       → 当日不建仓；一字板（板上全是买单）→ 买不进。
+                                       ⚠️ **诊断档位**：日线只有 OHLC，**分不出盘中
+                                       触板时刻**，把「当天触及过涨停价」当成「在涨停价
+                                       成交」→ **高估可达性**（实盘里「触及但整封死」的
+                                       部分其实买不进）。仅用于回答「若改成涨停条件单买入，
+                                       数字会差多少」，**不可用于生产结论**、不可与
+                                       open 档数字直接对比。
+                                       metrics.equity_model / execution_model 会随之变成
+                                       `shares_cash_next_limit_trigger_open_strict_fill`
+                                       （自证口径）；limit_trigger.missed_builds /
+                                       missed_weight = 条件单未触发的建仓次数
+                                       （**按交易日×票计**，引擎每日重试，与一字板拦截
+                                       同一套语义）与目标权重合计；
+                                       price_fallback_points = 触发了但拿不到涨停价 →
+                                       **没成交**的次数；逐条明细在
+                                       scope.feasibility.build_failures，
+                                       reason = limit_trigger_missed（与 limit_up 物理
+                                       拦截、limit_open_cancel 策略撤单分开归因）。
+                                       一字板 / 撤单 / 异动 / max_buy_price 等既有约束
+                                       **全部照旧生效**，本档位只改买入价与买入可达性，
+                                       卖出价仍按各自的 sell_mode。
                                        scope.sell_mode + **sell_mode** =
-                                        请求体可选 `sell_mode`（API 默认 `close` =
-                                        执行日**收盘价** = v3 现状，**与旧回测逐位一致**）：
-                                        close = 执行日**收盘价**（信号发出后的隔日收盘价）
-                                        open  = 执行日**开盘价**（信号发出后的隔日开盘价）
-                                        ⚠️ **诊断档位**：日线口径下「开盘卖」= 开盘集合竞价
-                                        瞬间成交，实际可能成交不到（开盘即跌停 / 涨停价
-                                        被抢）→ **偏乐观**。
-                                        ⚠️ 与 `buy_mode` **正交**：四种组合都是**独立的
-                                        绩效口径** → 报告靠 `metrics.buy_mode` /
-                                        `metrics.sell_mode` / `metrics.equity_model` 自证。
-                                        选 `open` 时 `metrics.schema_version` 递增
-                                        （3 → 4）→ **旧新报告不可直接对比**；flags 里
-                                        也会显式声明「卖出价 = 执行日开盘价」。
-                                        ⚠️ 收益口径：`open` 档下**被卖出的那部分**在执行日
-                                        开盘成交 → 只能吃 `open(t)/close(t−1)`；
-                                        剩余持仓照旧吃 `close(t−1)→close(t)`
-                                        （不是把整仓都按开盘价算）。
+                                       请求体可选 `sell_mode`（API 默认 `open` =
+                                       执行日**开盘价** = **默认档**）：
+                                       open  = 执行日**开盘价**（默认；卖出所得**当日即可用**
+                                       → 同日买卖在同一价格点完成 → 严格无前视）
+                                       close = 执行日**收盘价**（备选档；卖出所得当日收盘
+                                       才到账 → 当日买入只能用昨收结转的现金）
+                                       ⚠️ 两档各有偏误方向、**不预设结论**：open 档偏乐观
+                                       （开盘集合竞价可能成交不到），close 档偏悲观
+                                       （把隔日兑现的溢价吐回去）。哪一档更好**必须实测**
+                                       （对照实验）。
+                                       ⚠️ 与 `buy_mode` **正交**：四种组合都是**独立的
+                                       绩效口径** → 报告靠 `metrics.buy_mode` /
+                                       `metrics.sell_mode` / `metrics.equity_model` +
+                                       `metrics.schema_version` 自证（四种组合各自一个
+                                       版本号，见 stats.EXECUTION_PROFILES）。
 POST /api/strategies/recommend          → 启动「单日策略」异步任务（目标执行日 → 信号日
                                         由后端反推；date-context 给默认执行日 / 数据状态）
 GET  /api/strategies/recommend/result   → 三档 buy/sell/hold + 两张完整持仓表：

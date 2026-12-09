@@ -10,10 +10,9 @@ enabled: true
 
 ## 一、分层与依赖方向（硬约束）
 
-- `core/`（基础设施，依赖图底部，不依赖任何业务包）→ `features/`（业务子包）
-  → 插件包（`indicators/` `strategies/` `chipformulas/`）→ 顶层路由壳。
-- 依赖**单向**：底层不 import 上层。跨层要用的东西下沉到 `core/`；
-  共用的纯计算放**中立包** `formulas/`（依赖方向恒为「指标 → formulas ← 策略」）。
+- 分层链与目录地图 → `project-structure.md` §二（唯一权威）。依赖**单向**：底层不 import 上层；
+  跨层要用的东西下沉到 `core/`；共用的纯计算放**中立包** `formulas/`
+  （依赖方向恒为「指标 → formulas ← 策略」）。
 - ⚠️ **不要把共用内核塞进语义专属包**（如 `chipformulas/core/`）——
   那会让「非筹码的东西住在筹码包里」变成默认惯例，下一个新增的人照抄。
 - ⚠️ 顶层那些转发壳（`config.py` / `db.py` / `price_store.py` …）是**旧 import 路径的别名**，
@@ -31,19 +30,17 @@ enabled: true
   - 筹码 → `backend_fastapi/chipformulas/ARCHITECTURE.md`
 - 新增 / 修改指标的计算逻辑后**必做**：`python -m indicators.golden --update`，
   `indicators/_golden.json` 入库；否则 `test_indicators_golden` 直接失败。
+- 两条跨包通用约定（指标签名取上下文 / `indicators/` 自动 import 的 `_EXCLUDE`）
+  → `project-structure.md` §七。
 
 ## 三、口径的唯一实现处
 
 同一口径只允许**一份实现**；有副本 = 将来两边算出两个数、两边都不报错。
+⚠️ **权威表只有一处**：`project-structure.md` §四；本表只列**后端专属**的口径。
 
-| 口径 | 唯一权威 | 备注 |
+| 口径（后端专属） | 唯一权威 | 备注 |
 |---|---|---|
-| 范围口径（板块 / ST / 上市日 / 市值 / 判定基准日） | `strategies/core/universe.py` | spec 构造走 `universe.spec_from_request`；改口径的允许改动面 = 该文件（+ 新取数能力时的 `strategies/core/data.py`），前端与报告都不用手改（口径版本自动带，见下） |
-| 指标 / 策略共用的纯计算 | `formulas/` | 禁止在策略里把指标算法重写一遍（见 §一） |
-| 日线标准列 / 复权缩放 | `core/bars_schema.py` | 新增量纲为「价」的列必须同时进 `PRICE_SCALED_COLUMNS` |
-| 涨跌停 / 涨停开盘应对（三档） | `core/limit_price.py` | 撤单（策略主动放弃）与一字板买不进（物理约束）**分开归因**；禁止在策略层另写一份（调用点见 `project-structure.md` §四） |
-| 剔除是否真的生效（名单可用性） | `strategies/core/universe.py` | 勾了剔除但外部数据取不到 → **中止**（见下），并给 `pool_signature` 池子结果指纹 |
-| 名称名单 / 全市场代码表 | `core/price_store.py`（`stock_meta`） | 本地优先、取到就落盘（纪律见下） |
+| 范围口径的构造入口 | `strategies/core/universe.py` | spec 构造走 `universe.spec_from_request`；改口径的允许改动面 = 该文件（+ 新取数能力时的 `strategies/core/data.py`），前端与报告都不用改（口径版本自动带，见下） || 剔除是否真的生效（名单可用性） | `strategies/core/universe.py` | 勾了剔除但外部数据取不到 → **中止**（见下），并给 `pool_signature` 指纹 |
 | 回测进度口径（阶段 / 百分比） | `strategies/core/progress.py` | `percent` 单调不减、只有结束才到 100%；禁止另写一份 |
 
 **自检**：`cd backend_fastapi && python -m unittest test_conventions`

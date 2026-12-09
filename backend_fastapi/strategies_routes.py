@@ -238,13 +238,15 @@ def _resolve_buy_mode(value: str | None) -> str:
 
 
 def _resolve_sell_mode(value: str | None) -> str:
-    """卖出价口径校验：None / 空 = 默认（执行日收盘价，v3 现状）。
+    """卖出价口径校验：None / 空 = 默认（执行日开盘价）。
 
-    ⚠️ `open`（执行日开盘价）是**诊断档位**：日线口径下「开盘卖」= 集合竞价
-    瞬间成交，实际可能成交不到（开盘即跌停 / 涨停价被抢）→ 偏乐观。
+    ⚠️ `close`（执行日收盘价）是**备选档位**：卖出所得当日收盘才到账 →
+       当日买入只能用昨收结转的现金。
+    ⚠️ 默认档 `open` 的已知偏误：日线口径下「开盘卖」= 集合竞价瞬间成交，
+       实际可能成交不到（开盘即跌停 / 涨停价被抢）→ **偏乐观**。
     """
     if value is None or str(value).strip() == "":
-        return stats.SELL_MODE_CLOSE
+        return stats.SELL_MODE_OPEN
     v = str(value).strip()
     if v not in stats.SELL_MODES:
         raise ValueError("卖出价口径只能取 " + "/".join(stats.SELL_MODES) + f"，收到 {v}")

@@ -6,6 +6,106 @@
 
 ### 变更
 
+- 🔴 **统计层换口径：显式资金 + 股数（`schema_version` 3/4 → 5/6/7/8）**。
+  - **动机**：旧口径把持仓记成「目标权重 × 净值」，每日成交额 = `Δ权重 × 净值` →
+    三个结构性缺陷：
+    1. **卖出价只能翻译成收益因子**（`sell_ret` 公式写错过一次，
+       见下方「修引擎缺陷」条）—— 权重口径下卖出价不是现金流，翻译过程极易出错；
+    2. **整手约束的余款凭空消失**（实测 100% 的买入都留有不足一手的余款，
+       中位 629 元/笔）—— 这部分钱在净值层面按全额参与收益，实际一股没买；
+    3. **没有现金账户** → 「卖出所得当天能不能再买入」在引擎里无法表达。
+  - **新口径**（`strategies/core/shares_model.py` 是记账层，`strategies/core/stats.py`
+    是编排层）：
+    - 持仓记**实际股数**（买入整手、卖出可零股），现金记**真实余额**；
+      `nav = 现金 + Σ 股数 × 未复权收盘价`（与实盘账户一致）。
+    - 每日时序：除权（送转股加股 + 现金分红到账）→ **开盘价口径定目标**
+      （`nav_open = 现金 + Σ 股数×开盘价`；目标股数 =
+      `floor(目标权重 × nav_open ÷ 成交价 ÷ 整手) × 整手`）→ **先卖后买** →
+      收盘估值。
+    - **买入价 = 卖出价 = 执行日未复权开盘价**（默认档）：同一价格点 →
+      **卖出所得当日即可用** → 同日买卖**严格无前视**；目标股数按开盘价换算 →
+      目标市值与成交价**同一基准**。
+    - **每日再平衡到当日目标权重**（非调仓日也因价格漂移产生微调 → 换手与成本上升）。
+    - **除权显式处理**（`dividends` 表，只认「已实施」的记录 → 防前视）：
+      不处理则 10 送 3 的除权日市值凭空跳变（看起来像亏损）。
+  - **口径自证**：`stats.EXECUTION_PROFILES` 是「买入档 × 卖出档 →
+    (schema_version, equity_model)」的**唯一登记表**（默认档 =
+    `5` / `shares_cash_next_open_open_strict_fill`；close 卖 = `6`；
+    涨停触发买 = `7`/`8`）。⚠️ **旧号 2/3/4 已被历史报告占用**（4 = 旧权重口径 +
+    开盘卖那批）→ 新口径**一律从 5 起，绝不复用**。
+  - **下游默认值同步**：API `sell_mode` 默认 `close` → **`open`**；
+    启动器「卖出价按」下拉框默认项同步改为「执行日开盘价」。
+  - **新增 metrics**：`cash_capped_buys` / `cash_capped_shares` /
+    `cash_blocked_buys`（现金约束削减次数与股数 —— 旧口径隐含「资金无限可用」，
+    不暴露就看不出仓位为何低于预期）、`no_raw_price_codes`（有目标权重却拿不到
+    raw 行情 → 目标无法执行的票数）。
+  - **新增 flags**：`no_raw_price`（目标无法执行）、`cash_constraint`（现金约束生效）、
+    `sell_price_close`（非默认档声明）；`open_price_fallback` 更名为
+    `open_price_missing` 并**改正文案**（新口径下缺开盘价 = **整日不可交易**，
+    不是「退回收盘价成交」）。
+  - **逐笔明细**改为直接来自净值递推产生的成交事件（`trades_shares.py`）→
+    与净值**同源**，不可能漂移（旧版从 `W/Δw` 反推，金额与 `shares × price` 对不上）；
+    `per_stock` 补回 `total_return`（`truncate_per_stock` 按它排序，缺了就静默失效）。
+  - **测试**：`test_shares_model.py`（14 项，按数组版 API 重写）、
+    新增 `test_engine_shares_caliber.py`（6 项：现金闭环 / 先卖后买 / 现金约束 /
+    每日再平衡 / 除权不跳变 / 引擎确定性）；
+    `test_stats_fill` / `test_position_cap` / `test_sell_mode` / `test_limit_open_policy` /
+    `test_max_buy_price` / `test_backtest_fill_limits` / `test_limit_trigger_buy` /
+    `test_engine_defects` 的期望值**按新口径独立重算**（算式写在测试注释里）。
+    全量 333 项：**仅剩基线既有失败** `test_market_symbol.test_whole_universe_agrees`
+    （市场前缀判定，与回测引擎无关）。
+  - ⚠️ **旧报告全部不可与新报告直接对比**（净值逐位改变）→ JWZZ 族重跑尚未进行。
+
+### 文档
+
+- 🔴 **JWZZ 族旧口径结论全部作废并归档**（2026-12-09）。
+  - **起因**：统计层「卖出改开盘」档位的**收益因子公式写错** →
+    该档位虚高约 **+2.9%/笔**（真实值 **−1.1%**）→ 依赖它的结论全部不成立。
+    详见下方「变更」第一条。
+  - **归档动作**（`git mv`，数字原文保留供对照留档）：
+
+    | 原路径 | 现路径 | 状态 |
+    |---|---|---|
+    | `docs/jwzz-backtest-2026-11-16.md` | `docs/archive/jwzz-backtest-2026-11-16.md` | ❌ 口径错误 + 整体 FAIL |
+    | `docs/jwzz-limit-pre-analysis.md` | `docs/archive/jwzz-limit-pre-analysis-2026-12-08.md` | ✅ **FAIL 仍成立**（走 v3 收盘卖路径，不受该 bug 影响） |
+    | `docs/jwzz-hold-analysis.md` | `docs/archive/jwzz-hold-analysis-2026-12-08.md` | ❌ 数字作废，待重跑 |
+    | `docs/jwzz-cross-open-sell-analysis.md` | `docs/archive/jwzz-cross-open-sell-analysis-2026-12-08.md` | ❌ 数字作废，待重跑 |
+    | `docs/yhdns-backtest-2026-12-06.md` | `docs/archive/yhdns-backtest-2026-12-06.md` | ❌ 同口径，数字作废 |
+
+  - **新增 `docs/README.md`**（目录地图）：现行文档 / 归档件清单 / 当前状态
+    （JWZZ 族**现无权威结论文档**）/ 纪律位置。
+  - **指针同步**（17 处）：`.codebuddy/rules/data-analysis.md`、
+    `.codebuddy/rules/report-analysis.md`、`docs/backtest-credibility.md`（新增 §归档状态）、
+    `backend_fastapi/strategies/ARCHITECTURE.md`、`docs/requirement.md`、
+    `scripts/jwzz_audit.py`、`scripts/jwzz_market_state.py`。
+    规则区原本写「JWZZ 结论与数字（唯一权威）→ `docs/jwzz-backtest-2026-11-16.md`」
+    → 已改为「**现无权威结论文档**，重跑前不要引用旧数字」。
+  - ⚠️ **同批被撤回的结论**（写在归档件里，现已失效）：
+    「`jwzz_hold` 正收益 +174.43%、α/β 最高、三道闸全过」、
+    「`jwzz_cross` +1207% / +21108%、激进策略」、
+    「开盘卖两族两组单变量对照都成立」、
+    「开盘卖 → 资金提前一天回笼 → 复利放大」（该机制解释建立在错误净值上）。
+
+### 变更
+
+- 🔴 **修引擎缺陷：卖出改开盘档位的收益因子公式写错（虚高 +2.9%/笔）**。
+  - **缺陷**：`strategies/core/stats.py` 的 `sell_mode=open` 分支写
+    `sell_ret = OC[t] * (1.0 + R[t]) - 1.0`，但 `OC[t] = close/open`、
+    `1+R[t] = close/close_prev` → 该式等于 `close²/(open·close_prev)`，
+    **把「开盘→收盘」的涨幅重复算了一遍**。
+    注释写的目标（`open(t)/close(t-1)`）对应的正确式是
+    `sell_ret = (1.0 + R[t]) / OC[t] - 1.0`。
+  - **实测证据**（`000058` 卖出日 2024-09-06，O=6.75 / C=7.43 / P=7.14）：
+    引擎给 **+14.54%**，正确值 **−5.46%**（= `open/close_prev−1`）。
+    逐笔加权（1270 笔 hold / 4183 笔 cross）：引擎多算 **+2.88% / +2.42%**，
+    而正确口径下这些卖出的当日收益是 **−2.05% / −1.56%** → **方向相反**。
+  - **影响面**：`sell_mode=close`（**v3 默认路径**）走 else 分支，**不受影响**；
+    仅 `sell_mode=open` 诊断档位受影响 → 但该档位产出的所有结论均作废
+    （见上方「文档」条）。
+  - **为什么一直没被测出来**：`backend_fastapi/test_sell_mode.py` 第 3 条
+    只在**注释**里声明了正确口径，**没有任何数值断言**；
+    `test_equity_differs_between_modes` 只断言「两档净值必须不同」
+    → 错公式也给出不同净值，测试照样全绿。
 - 🔴 **修引擎缺陷：爆仓标记与 `equity` 矛盾 + 逐笔理由错位一天**。
   - **缺陷 ①（标记错）**：`stats.compute` 的破产检测被门控在
     `ruin_threshold is not None` 里，而 `ruin_threshold` 默认 `None`（= 不截断）
@@ -67,7 +167,9 @@
   （+17.4%，而正确值是 +174.4%，**差 10 倍**）。两次都是 raw 行情未就绪时跑的。
   **判别三条**：① 逐笔 `buy_price`/`sell_price` 是否为 `null`；
   ② 用当前 raw 行情回算买价能否对上（对不上的就是退化定价）；
-  ③ 报告 `warnings` 有无 `open_price_fallback`。
+  ③ 报告 `warnings` 有无 `open_price_fallback`
+  （⚠️ **v5 口径已更名为 `open_price_missing`**，语义也变了：缺开盘价 = **整日不可交易**，
+  不再是「退回收盘价成交」；另新增 `no_raw_price` flag = 有目标权重却拿不到 raw 行情）。
   ⚠️ 这三条目前靠人工看 → **建议在启动器发起回测前自动检查并提示**。
 
 - 📄 **新增分析报告 `docs/jwzz-limit-pre-analysis.md`**（`jwzz_limit_pre` 的回测分析）。
