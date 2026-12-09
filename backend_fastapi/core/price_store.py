@@ -1490,6 +1490,38 @@ def list_dividends(code: str) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def list_dividends_for(codes: list[str], start: str | None = None,
+                       end: str | None = None) -> dict[str, list[dict[str, Any]]]:
+    """**批量**取除权除息明细 → {code: [明细]}（只含区间内除权的票）。
+
+    显式股数口径需要它：除权日「10 送 3」→ 股数 ×1.3、股价除权下跌，
+    不调整股数就会让市值在除权日**凭空跳变**（看起来像亏损，实际是股票变多了）。
+
+    ⚠️ 用 `IN (...)` 分批查询（SQLite 变量上限 999）→ 不能一次塞几千个 code。
+    """
+    codes = [str(c).strip() for c in (codes or []) if str(c).strip()]
+    if not codes:
+        return {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    with db.connect(db.FACTORS_DB) as conn:
+        for i in range(0, len(codes), 500):
+            batch = codes[i:i + 500]
+            q = ",".join("?" * len(batch))
+            sql = (f"SELECT * FROM dividends WHERE code IN ({q})")
+            params: list[Any] = list(batch)
+            if start:
+                sql += " AND ex_date>=?"
+                params.append(start)
+            if end:
+                sql += " AND ex_date<=?"
+                params.append(end)
+            sql += " ORDER BY code, ex_date"
+            for row in conn.execute(sql, params):
+                d = dict(row)
+                out.setdefault(d["code"], []).append(d)
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # 股本（流通 / 总）—— 换手率与筹码分布的基础数据
 # --------------------------------------------------------------------------- #

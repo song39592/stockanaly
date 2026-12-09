@@ -848,6 +848,27 @@ def survivorship_note(universe_mode: str, n_codes: int) -> str:
             f"绝对收益不可当作无偏估计，跨策略横向比较仍然有效。")
 
 
+def load_dividends_for(codes, start: str | None = None,
+                       end: str | None = None) -> dict:
+    """批量取除权除息明细 → {code: [明细]}（显式股数口径需要）。
+
+    为什么需要：股数口径下持仓市值 = `股数 × 未复权收盘价`，而除权日
+    「10 送 3」会让股价除权下跌、股数增加 —— **不调整股数则市值凭空跳变**
+    （看起来像亏损，实际是股票变多了）。
+
+    数据源：`bars/factors.db` 的 `dividends` 表（行数很少，全量在库里）。
+    """
+    if isinstance(codes, str):
+        codes = [codes]
+    codes = [str(c).strip() for c in (codes or []) if str(c).strip()]
+    if not codes:
+        return {}
+    try:
+        return price_store.list_dividends_for(codes, start, end)
+    except Exception:                       # noqa: BLE001 - 取不到不该拖垮回测
+        return {}
+
+
 def load_bars_raw_for(codes, start: str | None = None,
                       end: str | None = None, progress=None) -> dict[str, pd.DataFrame]:
     """取**未复权** OHLCV，供统计层做「整手 / 涨跌停 / 停牌」可行性判定。

@@ -1,43 +1,45 @@
 # -*- coding: utf-8 -*-
 """统计引擎（与策略完全解耦，可独立复用/单测）。
 
-输入：每只标的的「目标权重序列」+ 收盘价序列（+ 可选的 raw OHLCV 做可行性判定），
+输入：每只标的的「目标权重序列」+ 收盘价序列（+ 可选的 raw OHLCV 做成交定价），
 输出：组合净值曲线、统计指标、逐笔明细。本文件不引用任何策略实现，也不直接取数。
 
-【组合权重模型】（相对旧版「等权资金带」的破坏性变更）
-    w_t        目标权重（占组合净值比例，Σ ≤ 1），由 base.signals_to_positions 给出；
-    w_{t+1}    在下一交易日执行（A 股 T+1）：新增仓位按**执行日开盘价**买入，
-               清仓按**执行日收盘价**卖出；
-    存量持仓   吃 close(t-1) → close(t) 的收益；执行日新建仓只吃 open(t) → close(t)
-               的收益，避免把隔夜跳空算给此时还没买入的资金；
-    分配_i(t)  = 组合净值(t) × w_i(t)
-    现金(t)    = 组合净值(t) × (1 − Σ w_i(t))      收益 0
+【显式资金 + 股数模型】（2026-12-09 起的**唯一默认口径**）
+    持仓 = **实际股数**（买入整手、卖出可零股）；现金 = **真实余额**；
+    净值 = 现金 + Σ 股数 × 未复权收盘价。
+    旧口径把持仓记成「目标权重 × 净值」，每日成交额 = Δ权重 × 净值 →
+    卖出价必须靠代数推导翻译成收益因子（写错过一次：`OC×(1+R)` 应为 `(1+R)/OC`），
+    且整手约束的余款**凭空消失**、没有现金账户（卖出所得能否当日再用无法表达）。
+    详见 `strategies/core/shares_model.py` 的模块 docstring。
 
-旧口径是 `port = Σ(w×ret) / N`（N = 有数据的股票数），组合日收益 = 各票收益的**均值**，
-于是「只持 top_n 只」时收益幅度天然被压成 `top_n / N`——全市场 5559 只时
-**资金利用率仅 1.72%**，且同一策略在 500 只池与 5559 只池结果差 11 倍，不可横向对比。
-新口径与池子大小彻底解耦。
+【每日时序】（执行日 t；目标来自信号日 t−1 的目标权重 W[t]）
+    1. 除权：送转股加股 + 现金分红到账（**必须先于成交**）
+    2. 开盘价口径定目标：
+       nav_open = 现金 + Σ 股数×开盘价（不可交易持仓按最后有效收盘价估值）
+       目标股数 = floor(目标权重 × nav_open ÷ 成交价 ÷ 整手) × 整手
+       → **目标市值与目标股数同一基准**（不用事后修正）
+    3. **先卖后买**（默认档买卖同一开盘价点 → 卖出所得当日可用 → 严格无前视）
+    4. 收盘估值：nav = 现金 + Σ 股数 × 未复权收盘价
 
-【成本与成交分层】按「能否用 Δw × NAV 精确表达」分层，不是按「重要不重要」：
-    进 equity（比例项，权重口径即可精确算出）
-        佣金 commission / 印花税 stamp_duty（卖出单边）/ 滑点 slippage
-        最低佣金 min_commission = max(notional × rate, 5.0)  ← 不需要股数
-        一字板买不进 → 该份额度当日就是现金、不重分配（见 compute 的「严格成交模型」段）
-        一字跌停卖不出 → 清零延后到第一个能卖的日子（同上）
-    只进 trades 明细（需要股数与价格粒度）
-        整手 lot_size / 停牌 → 只产出「可行性」指标，不改净值
+【每日再平衡到目标】
+    每个执行日都把组合对齐到当日目标权重 → 非调仓日也会因价格漂移产生微调，
+    换手与成本随之上升。这是**口径选择**（不是 bug），与旧口径不可直接对比。
 
-为什么这样分：前一组都能用「权重 × 净值」精确表达，代价只是改一个权重；
-后一组需要股数与价格粒度（整手按手数取整、停牌当天没有价格），强行进净值会把
-理想权重曲线改造成事件驱动模拟。本引擎的主要用途是**横向比较多策略的信号质量**，
-`equity` 需要一个干净、可用权重精确表达的口径；但把成本整体赶出净值会让成本
-模型退化成摆设，而最低佣金恰好是能用金额精确表达的，不该被浪费。
-⚠️ 一字板「买不进」进净值后，空出来的仓位**不会**被别的票接手——这会让
-`capital_utilization` 下降（Σw 变小），是**如实反映**而不是打折。
+【价格口径的分工】
+    未复权价（raw）：成交价、股数、现金、市值 —— 真实金额与真实股数；
+    后复权价（hfq）：只用于**策略信号**与**基准曲线**。
+    持仓市值用 raw 价；除权通过 `dividends`（送转股 + 现金分红）显式处理。
+    ⚠️ 不处理除权 → 10 送 3 的除权日市值凭空跳变（看起来像亏损，实际是股票变多了）。
 
-【trades 与 equity 同口径】逐笔 pnl 用**现金流归因**（真实的 Δw × NAV 进出），
-与净值曲线用同一套成本公式，故「Σ逐笔 pnl」与「total_return 的金额」可互相印证。
-    pnl = 期末持仓市值 + Σ卖出金额 − Σ买入金额 − 该票分摊的成本
+【成本分层】全部成本**进净值**（真实成交额 × 费率），不再按「比例项/明细项」分层：
+    佣金 commission / 印花税 stamp_duty（卖出单边）/ 滑点 slippage /
+    最低佣金 min_commission = max(notional × rate, 5.0)。
+    整手 lot_size 是**成交时**的真实约束（不是事后折算）→ 余款留在现金里。
+
+【trades 与 equity 同源】逐笔明细**直接来自净值递推时产生的成交事件**
+（`buy_events` / `sell_events`）→ 与净值不可能漂移（旧版是从 W/Δw 反推，
+金额与 shares 对不上）。逐笔 pnl 用**现金流归因**：
+    pnl = 期末持仓市值 + Σ卖出金额 + Σ分红 − Σ买入金额 − 该票分摊的成本
 逐笔 pnl 是**归因值**，跨票加总与净值变动不逐分相等（复利交叉项），但口径一致、可核对。
 
 返回结构：
@@ -45,8 +47,8 @@
       "dates": [YYYY-MM-DD, ...],
       "equity": [float|null, ...],                  # 组合净值（以 initial_capital 起）
       "equity_benchmark": [float|null,...]|None,   # 等权全池买入持有（默认基准）
-      "metrics": {...},                             # schema_version = 3（执行口径变更）
-      "per_stock": [{"code","pnl","total_return","trades","closed"}, ...],
+      "metrics": {...},                             # schema_version = 5（显式股数口径）
+      "per_stock": [{"code","pnl","total_return","trades","closed",...}, ...],
       "trades": [ {...逐笔明细...} ],                # 全量逐笔（编排层裁剪后进响应 / 落报告）
       "flags": [str, ...],                          # 空值/降级原因，永不静默
     }
@@ -87,63 +89,96 @@ from core.limit_price import (
 # 「等权全池」这条基准口径的**唯一实现**在中立内核包 formulas/market.py
 # （择时类策略算「大盘状态」时用的是同一份 —— 两处各写一份 = 同一口径两个数）。
 from formulas.market import equal_weight_returns
+from strategies.core.shares_model import (            # noqa: E402
+    Ledger as SharesLedger,
+    allocate_buys,
+)
 
-# v3：执行口径从「信号日收盘成交」改为「信号日次日开盘买入 / 次日收盘卖出」。
-# 旧报告与新报告不可直接对比，必须靠 schema_version 显式挡住。
+# ── 执行口径登记表（**唯一实现**，2026-12-09）─────────────────────────────
 #
-# ⚠️ **本常量只管「绩效数字的计算口径」**（equity_model / 成交价模型），
-#    不管「报告里有哪些字段、某字段什么含义」—— 那是报告 schema
-#    （`strategies/report.py::SCHEMA`）的事，两条独立的轴，别混。
-#    判据：**净值曲线与绩效数字变了才 bump 本常量**。
-#    2026-12-07 修破产标记与逐笔归因时**没有** bump —— 逐项核对过：
-#    净值循环（nav[t] / ret[t] / gross / wp / wt）一行未动，只并行新增了
-#    「净值首次归零」的观察量 → total_return / 夏普 / 回撤 / 换手**逐位不变**
-#    → 旧报告的绩效数字仍然可比，改动的是 `bankrupt` 的语义与逐笔理由的归属日期。
-#    报告结构变了（新增 bankrupt_truncated* 两个字段）→ bump 报告 SCHEMA（/4→/5）。
-SCHEMA_VERSION = 3
-EXECUTION_MODEL = "weight_next_open_close_strict_fill"
+# 判据（backend-conventions §三）：**净值曲线或绩效数字的口径一变，版本号就必须变**。
+# 旧报告已占用的号：2 / 3 / 4
+#   · 2 = 旧权重口径（早期）
+#   · 3 = 旧权重口径 + 隔日开盘买 / 隔日收盘卖（v3）
+#   · 4 = 旧权重口径 + 隔日开盘买 / 隔日**开盘**卖（2026-12-08 那批诊断报告）
+# → **新口径一律从 5 起，绝不复用旧号**（复用 = 两份不同口径的报告被误当同口径对比）。
+#
+# 本表登记「买入价口径 × 卖出价口径 → (schema_version, equity_model)」：
+# 报告靠这两个字段自证用的是哪一档 → 散落一份 = 将来两份报告静默错配。
+#
+# 【新引擎的默认档】显式资金 + 股数，买入与卖出**都按开盘价**：
+#   · 卖出在开盘成交 → 卖出所得**当日即可用** → 同日买卖不再有「钱未到账」的问题；
+#   · 目标股数按**开盘价**换算 → 与成交价同一基准，不错配；
+#   · 每个执行日都把组合**再平衡到当日目标权重**（非调仓日也随价格漂移微调）。
+# ⚠️ 与 v3（权重口径 + 隔日收盘卖）**不可直接对比**。
+SCHEMA_VERSION = 5
+EXECUTION_MODEL = "shares_cash_next_open_open_strict_fill"
 
-# 🆕 卖出价口径（2026-12-08 加；**默认 close = 与 v3 逐位不变**）
+# 🆕 卖出价口径（2026-12-08 加；2026-12-09 起**默认 open**）
 #
 # 语义：信号在 **day1 收盘**发出 → 执行日 = **day2**。卖出价取 day2 的：
-#   close = day2 **收盘价**（v3 现状：信号发出后的隔日收盘价）
-#   open  = day2 **开盘价**（信号发出后的隔日开盘价）
+#   open  = day2 **开盘价**（默认；卖出所得当日可用）
+#   close = day2 **收盘价**（备选档；卖出所得当日收盘才到账 → 当日买入用不到）
 #
-# ⚠️ 选 `open` 的动机：v3 的卖出价是「隔日收盘」，而涨停票的溢价通常在
-#    **次日开盘**就兑现（开盘冲高）→ 隔日收盘卖等于把兑现的溢价吐回去。
-#    ⚠️ 但这只是**动机**，不是结论 —— 是否真的更好**必须实测**（对照实验）。
+# ⚠️ 两档各有偏误方向，**不预设结论**：
+#   · `open` 档：日线口径下「开盘卖」= 开盘集合竞价瞬间成交，实际可能成交不到
+#     （开盘即跌停 / 涨停价被抢）→ **偏乐观**；
+#   · `close` 档：把隔日兑现的溢价吐回去（涨停票的溢价通常在次日开盘就兑现）
+#     → 通常**偏悲观**。哪一档更好**必须实测**（对照实验）。
 #
-# ⚠️ **这是诊断档位**：日线口径下「次日开盘卖」等价于「开盘瞬间成交」，
-#    实际开盘集合竞价可能成交不到（涨停价被抢、开盘即跌停）。
-#
-# 与 `buy_mode` **正交**：四种组合都可能，但每个组合都是**独立的绩效口径**，
+# 与 `buy_mode` **正交**：四种组合都是**独立的绩效口径**，
 # 报告必须自证用的哪一档（`metrics.equity_model` / `buy_mode` / `sell_mode`）。
 SELL_MODE_CLOSE = "close"
 SELL_MODE_OPEN = "open"
 SELL_MODES = (SELL_MODE_CLOSE, SELL_MODE_OPEN)
-#: 非默认成交口径（买入价或卖出价变了）→ schema_version 递增，旧新报告不可直接对比。
-SCHEMA_VERSION_ALT = 4
-
-# 🆕 诊断口径：**隔日涨停触发买入**（2026-12-08 加；**默认不启用**，v3 路径逐位不变）
-#
-# 语义：信号在 day1 收盘算出 → day1 收盘后挂「涨停价」条件单 → day2 盘中触及涨停价
-#      即成交（成交价 = 涨停价）；day2 没触及 / 一字板买不进 → 当日不建仓。
-# 与 v3 的差别**只在买入价与可达性**：v3 买执行日**开盘价**（一律买得到，除非一字板）。
-#
-# ⚠️ **这是诊断口径，不是生产口径**：
-#   * 日线只有 OHLC → **分不出盘中触板时刻**，把「当天触及过涨停价」当成「在涨停价成交」
-#     → **高估可达性**（真实可能整封死买不进）；
-#   * 卖出侧不变（执行日收盘价）→ 持有期与 v3 一致，**唯一变量是买入价**；
-#   * 与 v3 不可直接对比 → 报告必须带 `execution_model` 字段标明用的是哪一档。
-#
-# 一字板 / 策略撤单 / 异动过滤 / max_buy_price 等既有约束**全部照旧生效**，
-# 本档位只改「买入价从开盘价换成涨停价」+「没触发就不建仓」。
-EXEC_MODEL_LIMIT_TRIGGER = "weight_next_limit_trigger_strict_fill"
-EXECUTION_MODELS = (EXECUTION_MODEL, EXEC_MODEL_LIMIT_TRIGGER)
 #: 隔日开盘买入 / 隔日涨停触发买入 —— 前端选项与接口取值。
 BUY_MODE_OPEN = "open"
 BUY_MODE_LIMIT_TRIGGER = "limit_trigger"
 BUY_MODES = (BUY_MODE_OPEN, BUY_MODE_LIMIT_TRIGGER)
+
+# 🆕 诊断口径：**隔日涨停触发买入**（2026-12-08 加；**默认不启用**）
+#
+# 语义：信号在 day1 收盘算出 → day1 收盘后挂「涨停价」条件单 → day2 盘中触及涨停价
+#      即成交（成交价 = 涨停价）；day2 没触及 / 一字板买不进 → 当日不建仓。
+# 与默认档的差别**只在买入价与可达性**：默认档买执行日**开盘价**（除非一字板买不进）。
+#
+# ⚠️ **这是诊断口径，不是生产口径**：
+#   * 日线只有 OHLC → **分不出盘中触板时刻**，把「当天触及过涨停价」当成「在涨停价成交」
+#     → **高估可达性**（真实可能整封死买不进）；
+#   * 卖出侧按各自的 `sell_mode`（与本档正交）；
+#   * 与默认档不可直接对比 → 报告必须带 `execution_model` 字段标明用的是哪一档。
+#
+# 一字板 / 策略撤单 / 异动过滤 / max_buy_price 等既有约束**全部照旧生效**，
+# 本档位只改「买入价从开盘价换成涨停价」+「没触发就不建仓」。
+
+#: (buy_mode, sell_mode) → (schema_version, equity_model) —— **唯一登记表**。
+#: ⚠️ 每加一个成交口径组合，必须在这里登记**新的 schema_version**（不复用）。
+EXECUTION_PROFILES = {
+    # 默认档：开盘买 + 开盘卖（显式资金+股数、每日再平衡到目标）
+    (BUY_MODE_OPEN, SELL_MODE_OPEN): (5, "shares_cash_next_open_open_strict_fill"),
+    # 备选档：开盘买 + 收盘卖
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE): (6, "shares_cash_next_open_close_strict_fill"),
+    # 诊断档：涨停触发买（卖出价各自独立）
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN): (7, "shares_cash_next_limit_trigger_open_strict_fill"),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE): (8, "shares_cash_next_limit_trigger_close_strict_fill"),
+}
+#: 所有已登记的执行模型名（供报告 / 前端校验取值合法）。
+EXECUTION_MODELS = tuple(v[1] for v in EXECUTION_PROFILES.values())
+
+
+def execution_profile(buy_mode: str, sell_mode: str) -> tuple[int, str]:
+    """(买入价口径, 卖出价口径) → (schema_version, equity_model)。
+
+    **唯一实现**：报告与统计层都从这里取，不允许各写一份映射
+    （两份映射漂移 = 报告自证的口径与实际算出来的数字对不上）。
+    """
+    key = (str(buy_mode), str(sell_mode))
+    if key not in EXECUTION_PROFILES:
+        raise ValueError(
+            f"未登记的成交口径组合 {key}；合法组合：{sorted(EXECUTION_PROFILES)}。"
+            "新增成交口径必须在 EXECUTION_PROFILES 里登记并分配新的 schema_version。")
+    return EXECUTION_PROFILES[key]
+
 
 _TRADING_DAYS = 252.0      # 年化折算：固定日线，见模块 docstring
 _EPS = 1e-12
@@ -294,6 +329,72 @@ def _window(sl: pd.Series | np.ndarray, tail: int | None):
     return sl
 
 
+# ══════════════════════════════════════════════════════════════════════
+# 显式股数口径的辅助函数（价格取价 / 成本 / 除权）
+# ══════════════════════════════════════════════════════════════════════
+
+def _trade_cost(amount: float, commission: float, stamp_duty: float,
+                slippage: float, min_commission: float, is_sell: bool) -> float:
+    """一笔成交的成本（真实元）。
+
+    与净值口径**逐项对齐**（旧口径的同一套公式）：
+      滑点 = 双边金额 × slippage
+      佣金 = max(金额 × 费率, 最低佣金)
+      印花税 = 仅卖出
+    """
+    if amount <= 0:
+        return 0.0
+    cost = amount * slippage
+    cost += max(amount * commission, min_commission) if min_commission > 0 else amount * commission
+    if is_sell:
+        cost += amount * stamp_duty
+    return cost
+
+
+def _load_ex_dividends(ex_dividend_by_code: dict | None, codes: list[str],
+                        common: list[str]) -> dict[int, dict[int, tuple[float, float]]]:
+    """装载除权事件 → {列下标: {执行日下标: (股数乘数, 每股分红)}}。
+
+    数据源：`bars/factors.db` 的 `dividends` 表（送转股 + 现金分红）。
+    ⚠️ **没有它，10 送 3 的除权日股数不增、市值凭空跳变**（看起来像亏损）。
+    数据缺失 → 该票不调整（调用方可从报告计数看出）。
+
+    ⚠️ **只认「已实施」的记录**：dividends 表里还有预案 / 股东大会通过的记录，
+    它们的除权日在**未来** → 提前调整股数 = **前视偏差**（用未来才知道的
+    送转比例改今天的持仓）。`progress` 列的取值见 price_store 的建表语句。
+    """
+    out: dict[int, dict[int, tuple[float, float]]] = {}
+    if not ex_dividend_by_code:
+        return out
+    day_of = {d: i for i, d in enumerate(common)}
+    for j, code in enumerate(codes):
+        rows = ex_dividend_by_code.get(code)
+        if not rows:
+            continue
+        per_day: dict[int, tuple[float, float]] = {}
+        for row in rows:
+            # ⚠️ 只处理「已实施」；其余（预案等）一律跳过 → 不构成前视。
+            progress = str(row.get("progress") or "").strip()
+            if progress and progress != "实施":
+                continue
+            ex_date = str(row.get("ex_date") or "")[:10]
+            ti = day_of.get(ex_date)
+            if ti is None:
+                continue
+            bonus = float(row.get("bonus_per_10") or 0.0)
+            transfer = float(row.get("transfer_per_10") or 0.0)
+            cash10 = float(row.get("cash_per_10") or 0.0)
+            factor = 1.0 + bonus / 10.0 + transfer / 10.0
+            dps = cash10 / 10.0
+            if abs(factor - 1.0) < 1e-12 and dps <= 0:
+                continue
+            old = per_day.get(ti, (1.0, 0.0))
+            per_day[ti] = (old[0] * factor, old[1] + dps)
+        if per_day:
+            out[j] = per_day
+    return out
+
+
 # ---------------------------------------------------------------- 可行性判定
 
 def _feasibility(code: str, raw: pd.DataFrame | None, dates: list[str],
@@ -373,7 +474,8 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             abnormal_filter: tuple | list | None = None,
             max_buy_price: float | None = None,
             buy_mode: str = BUY_MODE_OPEN,
-            sell_mode: str = SELL_MODE_CLOSE,
+            sell_mode: str = SELL_MODE_OPEN,
+            ex_dividend_by_code: dict | None = None,
             drop_warn_ratio: float = 0.5) -> dict:
     """按目标权重序列 + 收盘价序列，统计组合净值、指标与逐笔明细。
 
@@ -406,20 +508,20 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                          ⚠️ 只管**建仓**；已持有的不受影响（按原策略卖出）。
       tail               只统计**最后 N 个交易日**（短窗口）
       drop_warn_ratio    持仓数骤降超过此比例记 WARNING
-      buy_mode           买入价口径（**诊断档位，默认 open = 与 v3 逐位一致**）：
-                         open         执行日**开盘价**买入（v3 现状，一律买得到，除非一字板）
-                         limit_trigger 执行日**涨停价**买入（条件单触发口径，见
-                                      EXEC_MODEL_LIMIT_TRIGGER 的说明；未触发 / 一字板
-                                      → 当日不建仓）
-                         ⚠️ 只改**买入价与买入可达性**，卖出价（执行日收盘价）与
+      buy_mode           买入价口径（**默认 open**）：
+                         open         执行日**开盘价**买入（默认档：一律买得到，除非一字板）
+                         limit_trigger 执行日**涨停价**买入（条件单触发口径，诊断档位；
+                                      未触发 / 一字板 → 当日不建仓）
+                         ⚠️ 只改**买入价与买入可达性**，卖出价（按 `sell_mode`）与
                          一字板 / 撤单 / 异动 / max_buy_price 等约束**全部照旧**。
-      sell_mode          卖出价口径（**默认 close = 与 v3 逐位一致**）：
-                         close = 执行日**收盘价**（v3 现状：信号发出后的隔日收盘价）
-                         open  = 执行日**开盘价**（信号发出后的隔日开盘价）
-                         ⚠️ 选 open 时，**被卖出的那部分**在执行日开盘成交 →
-                         只能吃 open(t)/close(t−1)；剩下的持仓照旧吃 close→close。
+      sell_mode          卖出价口径（**默认 open**）：
+                         open  = 执行日**开盘价**（默认；卖出所得**当日即可用** →
+                                 同日买卖在同一价格点完成 → 严格无前视）
+                         close = 执行日**收盘价**（备选档；卖出所得当日收盘才到账 →
+                                 当日买入只能用昨收结转的现金）
                          ⚠️ 这是**独立于 buy_mode 的另一个变量**，四种组合都是
-                         独立的绩效口径 → 报告靠 `metrics.sell_mode` 自证。
+                         独立的绩效口径 → 报告靠 `metrics.sell_mode` /
+                         `metrics.equity_model` 自证（版本号见 EXECUTION_PROFILES）。
 
     ⚠️ `Σweight > 1` 由 base._as_signals 在信号层就抛错了，这里不再兜底归一化——
     静默归一化会把策略 bug 改写成「半仓运行」，既不可解释也极难排查。
@@ -448,36 +550,50 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         raise RuntimeError("对齐后的共同交易日不足，无法统计")
     T, C = len(common), len(codes)
 
-    # W = 目标权重矩阵，T×C；R = 日收益矩阵，T×C。
-    # ⚠️ 用 float32：全市场 5578 只 × 730 天，float64 每张矩阵 32MB，W+R+dw_all
-    #    就是 96MB；float32 直接砍半。本机可用内存只有 1.2GB 时这点不是小事。
+    # ══════════════════════════════════════════════════════════════════
+    # 显式资金 + 股数口径（**唯一默认口径**）的净值递推
+    # ══════════════════════════════════════════════════════════════════
+    #
+    # 口径（详见 strategies/core/shares_model.py 的模块 docstring）：
+    #   持仓 = **实际股数**；现金 = **真实余额**；
+    #   净值 = 现金 + Σ 股数 × 未复权收盘价。
+    #
+    # 每日时序（执行日 t；目标来自信号日 t-1 的 W[t]）：
+    #   1. 除权：送转股加股 + 现金分红到账（**必须先于成交**）
+    #   2. 开盘价口径定目标：nav_open = 现金 + Σ 股数×开盘价
+    #      目标股数 = floor(目标权重 × nav_open ÷ 买入成交价 ÷ 整手) × 整手
+    #   3. **先卖后买**（默认档同一开盘价点 → 卖出所得当日可用 → 严格无前视）
+    #   4. 收盘估值：nav = 现金 + Σ 股数 × 未复权收盘价
+    #
+    # ⚠️ **目标股数按买入成交价换算**（用户 2026-12-09 定）：默认档买入成交价
+    #    = 开盘价 → 目标市值与目标股数同一基准 → 不需要事后修正，也不会出现
+    #    「按收盘价定目标、却按开盘价成交」的错配。
+    #
+    # ⚠️ **每日再平衡到目标**（用户 2026-12-09 定）：每个执行日都把组合
+    #    对齐到当日目标权重 → 非调仓日也会因价格漂移产生微调，
+    #    换手与成本随之上升 → **与旧口径不可比**（schema_version 已 bump）。
+    #
+    # ⚠️ 为什么不再需要「收益因子矩阵」（OC / OC_TRIGGER）：
+    #    旧权重口径靠因子表达「新建仓那部分吃哪段收益」，卖出价因子必须靠
+    #    代数推导 → 写错过一次（`OC×(1+R)` 应为 `(1+R)/OC`）。新口径下持仓是
+    #    **真实股数**、成交是**真实现金流** → 收益直接来自「股数 × 价格变化」，
+    #    那类错误从根上消失。
+
+    # ---- 目标权重矩阵 W（含单股仓位上限截断）+ hfq 日收益矩阵 R ----
+    # ⚠️ 用 float32：全市场 5559 只 × 730 天，float64 每张矩阵 16MB。
     W = np.zeros((T, C), dtype=np.float32)
     R = np.zeros((T, C), dtype=np.float32)
-    # 新建仓只吃 open(t) → close(t)：用增长因子（1+收益）存，缺省 1.0 = 不涨跌。
-    # OPEN_VALID 用来区分「真的拿到开盘价」与「退化成 close→close」，后者必须显式告警。
-    OC = np.ones((T, C), dtype=np.float32)
-    OPEN_VALID = np.zeros((T, C), dtype=bool)
-    # 「涨停触发买入」口径下的新建仓收益比：**涨停价 → 收盘价**（与 OC 并列，不替换）。
-    # ⚠️ v3 路径**不碰**这两个矩阵 → 现有口径逐位不变（诊断档位隔离的关键）。
-    OC_TRIGGER = np.ones((T, C), dtype=np.float32)
-    TRIGGER_VALID = np.zeros((T, C), dtype=bool)
-    # ⚠️ **数据错误防护**（这条是组合权重口径下必须加的，见下）。
-    #    实测本地库里有单日 -88% ~ -96% 的 hfq「跌幅」：复权因子表停在 2024-06，
-    #    2026 年的送转事件没补上，于是除权跳空**原样留在 hfq 里**。
-    #    A 股单日涨跌停是 ±10%（双创 ±20%、北交所 ±30%），-90% 只能是数据错误。
-    #
-    #    为什么以前没炸：旧口径把每只票的收益**除以池子大小 N**（5578），
-    #    一只票 -96% 只贡献 -0.017%，被彻底稀释掉了。组合权重给每只票真实权重后，
-    #    满仓时一只票就能把净值打到 -95%，多来几只直接归零 ——
-    #    实测全市场 macd 就是 total_return = **-100.1%**。
-    #    也就是说「除以 N」这个 bug 一直在**掩盖数据质量问题**，拆掉它必须补上防护。
+    # ⚠️ **数据错误防护**（针对 hfq 序列）：实测本地库因复权因子缺失出现过
+    #    -88% ~ -96% 的假跌幅（2024-06 之后的送转事件没补上，除权跳空原样
+    #    留在 hfq 里）。A 股单日涨跌停是 ±10%（双创 ±20%），-90% 只能是数据错误。
+    # ⚠️ **新口径下净值不再由 hfq 决定**（净值走 raw 价 + 显式除权），
+    #    这层防护现在的作用是**保护等权基准曲线**（基准用 hfq 收益）。
     n_bad = 0
     bad_codes: set[str] = set()
     # ---- 单股仓位上限（默认不限 = 按策略给的仓位执行）----
     # 口径：策略给的**目标权重**逐票取 min(权重, 上限)；上限是「占组合净值比例」。
-    # ⚠️ 为什么截在这一步（权重矩阵是权重进入净值/成交/成本/明细的**唯一入口**）：
-    #    在这里截断 → 净值、严格成交模型（一字板买不进即空仓）、成本、胜率、逐笔明细
-    #    全部自动一致；在编排层改 positions 则要另外维护一套「被截断了多少」的统计与留痕。
+    # ⚠️ 为什么截在这一步（权重矩阵是权重进入成交/成本/明细的**唯一入口**）：
+    #    在这里截断 → 成交、严格成交模型、成本、胜率、逐笔明细全部自动一致。
     # ⚠️ 截断只变小不变大 → `Σweight ≤ 1` 的硬约束不可能被破坏。
     # ⚠️ 截断**必须留痕**：静默改权重 = 静默改数据（以为按策略仓位在跑、实际被压低，
     #    却没人知道）→ 统计进 metrics，并在 flags 里给一条人读说明。
@@ -508,456 +624,466 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             r = r.mask(bad, 0.0)      # 判为数据错误，当日按 0 收益，并计入 flags
         R[:, j] = r.to_numpy(dtype=np.float32)
 
-        # 开盘价是未复权价；同一交易日内的 open→close 比值不受复权因子影响。
-        # 取不到 / 脏数据就退回已做过异常收益屏蔽的 close→close，并留痕。
-        oc = 1.0 + r.to_numpy(dtype=np.float64)
-        valid = np.zeros(T, dtype=bool)
-        raw = (raw_by_code or {}).get(code)
-        if raw is not None and "open" in getattr(raw, "columns", []) \
-           and "close" in getattr(raw, "columns", []):
-            try:
-                ro = raw["open"].reindex(common).astype(float)
-                rc = raw["close"].reindex(common).astype(float)
-                factor = rc / ro
-                v = ((ro > 0) & (rc > 0) & np.isfinite(ro) & np.isfinite(rc)
-                     & np.isfinite(factor) & ((factor - 1.0).abs() <= _IMPOSSIBLE_RET))
-                valid = np.asarray(v, dtype=bool)
-                vals = factor.to_numpy(dtype=np.float64)
-                oc = np.where(valid, np.nan_to_num(vals, nan=1.0, posinf=1.0, neginf=1.0), oc)
-            except Exception:               # noqa: BLE001 - 取价失败按 fallback 并留痕
-                pass
-        OC[:, j] = np.asarray(oc, dtype=np.float32)
-        OPEN_VALID[:, j] = valid
-
-        # 「涨停触发买入」口径下的新建仓收益比：**涨停价 → 收盘价**。
-        # ⚠️ 与 OC（开盘价 → 收盘价）**并列**，不是替换：v3 走 OC，新口径走 OC_TRIGGER。
-        #    两者在同一交易日内复权因子不变 → 可直接用 raw 价之比。
-        #    触板判定与「买不买得到」在后面的建仓分支里做（同一份 limit_trigger_buy），
-        #    这里只负责**价格**（涨停价 → 收盘）。
-        #    触发不了的日子该格无意义（不会建仓）→ 填 1.0（不涨跌），不参与净值。
-        if buy_mode == BUY_MODE_LIMIT_TRIGGER:
-            oc_trig = np.ones(T, dtype=np.float64)
-            valid_trig = np.zeros(T, dtype=bool)
-            if raw is not None and "high" in getattr(raw, "columns", []) \
-               and "low" in getattr(raw, "columns", []) \
-               and "close" in getattr(raw, "columns", []):
-                try:
-                    rh = raw["high"].reindex(common).astype(float)
-                    rl = raw["low"].reindex(common).astype(float)
-                    rc2 = raw["close"].reindex(common).astype(float)
-                    prev_c = rc2.shift(1)
-                    thr_j = _limit_pct(code)
-                    # ⚠️ **成交价直接取函数返回值**（不再自己算一遍涨停价）：
-                    #    自己算 = 与 core/limit_price.limit_prices 变成**两份实现**
-                    #    （取整口径一旦漂移 → 判定的涨停价与成交的涨停价不一致）。
-                    trig_a, px_a = _limit_trigger_buy(
-                        rc2.to_numpy(dtype=np.float64),
-                        rh.to_numpy(dtype=np.float64),
-                        rl.to_numpy(dtype=np.float64),
-                        prev_c.to_numpy(dtype=np.float64),
-                        thr_j)
-                    trig = np.asarray(trig_a, dtype=bool)
-                    up_px = np.asarray(px_a, dtype=np.float64)
-                    # 涨停价 → 收盘价 的比值（同日内不受复权影响）。
-                    # ⚠️ 「触板后收盘回落」的票 ratio 会明显 < 1（买在涨停价、收盘跌回去）
-                    #    → **不能**用「ratio≈1」当有效性判据（那会误杀这批合法成交）。
-                    #    合理性判据改成：比值为正、且不超过 1（收盘不可能高于涨停价）。
-                    ratio = np.where(trig & (rc2 > 0) & (up_px > 0), rc2 / up_px, np.nan)
-                    sane = np.isfinite(ratio) & (ratio > 0) & (ratio <= 1.0 + 1e-6)
-                    valid_trig = sane
-                    oc_trig = np.where(sane, np.nan_to_num(ratio, nan=1.0,
-                                                            posinf=1.0, neginf=1.0), 1.0)
-                except Exception:           # noqa: BLE001 - 取价失败按 fallback 并留痕
-                    pass
-            OC_TRIGGER[:, j] = np.asarray(oc_trig, dtype=np.float32)
-            TRIGGER_VALID[:, j] = valid_trig
-
-    # ---- 严格成交模型：一字板买不进即空仓、跌停卖不出即延后清仓 ----
-    # 权重模型：t_b 日发出的权重 w 在 t_b+1 日才作为持仓产生收益（wp = W[t_b]）。
-    #   买入侧：t_b 日一字涨停（买不进）→ 该份额度当日就是**现金**，
-    #           **不重分配给其他票**（其余票保持各自的 w，Σw 自然 < 1）。
-    #   卖出侧：清零日一字跌停（卖不掉）→ 继续持有，把清零推到第一个能卖的日子。
-    # 这两类都是「权重口径能精确表达」的约束（不像整手/停牌需要股数与价格粒度），
-    # 所以进 equity；空出来的仓位直接反映在 capital_utilization / avg_positions 上，
-    # **不需要另加指标**。
-    # ⚠️ 旧口径是「涨停买不进 → 顺延至次日开盘价买入」，那等于**假设次日一定买得到**，
-    #   实测把 top_n=1 的收益抬到远高于真实可实现的水平（见 _is_limit_up 的说明）。
-    #   现在改成「买不到就不买」，更保守也更诚实。
-    #
-    # ⚠️ 判定必须基于**实际持仓**而不是「策略目标权重是否跳升」：d1 买不进 → d1 实际
-    #   空仓 → d2 策略仍选中它时 d2 **仍然是一次建仓**，若 d2 也是一字板就必须再拦一次。
-    #   按"目标权重跳升"判定会漏掉这种连续买不进的情况，等于默认买进了。
-    n_buy_blocked = 0        # 因一字涨停买不进、**根本没发生**的建仓次数
-    n_sell_deferred = 0       # 因一字跌停卖不出、清零被延后的次数
-    n_buy_canceled = 0       # 因「涨停开盘应对」策略撤单、**根本没发生**的建仓次数
-    canceled_weight = 0.0    # 被撤单的建仓涉及的目标权重合计（Σw，可跨日累加）
-    n_abnormal_skipped = 0   # 因**买入时异动**放弃的建仓次数（与一字板/撤单分开归因）
-    abnormal_weight = 0.0    # 被异动放弃的建仓目标权重合计
-    n_abnormal_undecidable = 0  # 异动判不出来（valid=False）而默认放行的建仓次数
-    abnormal_active_dates: set[str] = set()   # 异动过滤真正生效的交易日（报告要显式声明）
-    n_price_skipped = 0       # 因信号日收盘价 > max_buy_price 放弃的建仓次数
-    price_skipped_weight = 0.0  # 被高价放弃的建仓目标权重合计
-    n_price_undecidable = 0   # 信号日收盘价缺失而默认放行的建仓次数
-    # 「涨停触发买入」未触发（条件单没等到涨停价）的建仓次数。
-    # ⚠️ 与 n_buy_blocked（一字板物理拦截）分开归因：这里统计的是
-    #    「**没触及涨停价** → 条件单根本没等到」的正常未成交。
-    n_limit_trigger_missed = 0
-    limit_trigger_missed_weight = 0.0
-    # 建仓失败事件（隔日一字涨停 → 买不进）：**逐笔**记下来。
-    # 这些建仓根本没有成交，所以不会出现在 trades 明细里（那里一行 = 一次买卖），
-    # 只有总数的话报告说不清"哪只票、哪天、为什么没买成" → 单独给明细。
-    blocked_builds: list[dict] = []
-    # 清仓延后事件（隔日一字跌停 → 卖不出）：**逐笔**记下来。
-    # 与建仓失败对称：这些清仓没有在计划日成交（延后到开板那天才卖），
-    # trades 明细里看不出「本来是哪天要卖的、最后哪天以什么价卖的」。
-    deferred_sells: list[dict] = []
-    # 信号日 → 执行日：所有标的的目标权重统一右移一格。W 从这一刻起表示
-    # 「执行日目标仓位」；_signal_close / 一字板判定里的 common[t-1] 才重新成为信号日。
-    # 首日没有上一交易日信号 → 强制空仓，避免把区间外信息带进来。
+    # ---- 信号整体右移一格：W[t] = 信号日 t-1 的目标 → 执行日 t 生效 ----
+    # ⚠️ 首日强制空仓：区间外的信息不能带进来（第一行没有上一交易日信号）。
+    # ⚠️ 这也是「信号=当日持仓信息」与「执行=次日」的连接点：
+    #    执行日 t 的目标 = 信号日 t-1 收盘时的目标仓位。
     for j in range(C):
         w_sig = W[:, j].copy()
         W[0, j] = 0.0
         if T > 1:
             W[1:, j] = w_sig[:-1]
-    if raw_by_code:
+
+    # ---- 逐日价格矩阵（未复权 raw）----
+    # ⚠️ **raw 数据只覆盖「权重变动过的票」**（见 backtest.run_backtest）：
+    #    凡是目标权重曾经非零的票必然出现过一次 0→w 的变动 → 都在 changed 集合里
+    #    → **持仓过的票一定拿得到 raw 价**（设计稿 §3.2 的结论，已复核）。
+    #    少数票取价失败 → 目标权重无法执行 → **显式计数 + flag**，
+    #    绝不静默当成「不建仓」。
+    #
+    # 矩阵语义（T×C，float32）：
+    #   px_open  开盘价（默认档的买入/卖出成交价）；0 = 当日无 bar
+    #   px_ref   **目标换算价**（默认档 = 开盘价；涨停触发档 = 涨停价）
+    #   px_buy   买入成交价；0 = 当日买不到（无 bar / 条件单未触发）
+    #   px_sell  卖出成交价（默认档 = 开盘价；收盘卖档 = 收盘价）；0 = 当日无 bar
+    #   px_val   估值价（收盘价；停牌沿用最后有效收盘价）；0 = 从未有过行情
+    #   px_bar   当日有有效 bar（bool）→ 当日可成交
+    px_open = np.zeros((T, C), dtype=np.float32)
+    px_ref = np.zeros((T, C), dtype=np.float32)
+    px_buy = np.zeros((T, C), dtype=np.float32)
+    px_sell = np.zeros((T, C), dtype=np.float32)
+    px_val = np.zeros((T, C), dtype=np.float32)
+    px_bar = np.zeros((T, C), dtype=bool)
+    #: 信号日未复权收盘价（执行日的上一个交易日）→ 供「买入价上限」明细留痕
+    px_sig_close = np.zeros((T, C), dtype=np.float32)
+    # 成交约束掩码（T×C，bool）。**物理约束与策略主动放弃分开归因**：
+    #   m_buy_phys   一字涨停 → 买不进（物理约束；板上全是买单）
+    #   m_sell_phys  一字跌停 → 卖不出（物理约束；板上全是卖单）
+    #   m_cancel     涨停开盘应对 → 放弃**建仓**（策略主动）
+    #   m_abnormal   异动过滤 → 放弃**建仓**（策略主动）
+    #   m_price_cap  买入价上限 → 放弃**建仓**（策略主动）
+    #   m_trigger    涨停触发未命中 → 当日不买（诊断档）
+    m_buy_phys = np.zeros((T, C), dtype=bool)
+    m_sell_phys = np.zeros((T, C), dtype=bool)
+    m_cancel = np.zeros((T, C), dtype=bool)
+    m_abnormal = np.zeros((T, C), dtype=bool)
+    m_abnormal_undet = np.zeros((T, C), dtype=bool)
+    m_price_cap = np.zeros((T, C), dtype=bool)
+    m_price_undet = np.zeros((T, C), dtype=bool)
+    m_trigger = np.zeros((T, C), dtype=bool)
+    # 价格降级与缺数留痕（**绝不静默造价**）
+    open_fallback_points = 0     # 有 bar 但缺开盘价 → 当日不可交易的次数
+    trigger_fallback_points = 0  # 涨停触发档：触发了但拿不到涨停价 → 当日不买
+    no_raw_codes: set[str] = set()   # 有目标权重却拿不到 raw 价 → 目标无法执行
+
+    for j, code in enumerate(codes):
+        raw = (raw_by_code or {}).get(code)
+        has_raw = raw is not None and "close" in getattr(raw, "columns", [])
+        if not has_raw:
+            if np.any(W[:, j] > _EPS):
+                no_raw_codes.add(code)
+            continue
+        rcols = {str(d)[:10]: i for i, d in enumerate(raw.index)}
+        take = np.array([rcols.get(d, -1) for d in common], dtype=np.int64)
+        has = take >= 0
+
+        def _pick(series, _take=take, _has=has, _T=T):
+            """把该票自己 K 线上的序列对齐到 common（无 bar 的日子为 NaN）。"""
+            out = np.full(_T, np.nan)
+            if series is None:
+                return out
+            v = series.to_numpy(dtype=float)
+            out[_has] = v[_take[_has]]
+            return out
+
+        rclose = raw["close"].astype(float)
+        ropen = raw["open"].astype(float) if "open" in getattr(raw, "columns", []) else None
+        rhigh = raw["high"].astype(float) if "high" in getattr(raw, "columns", []) else None
+        rlow = raw["low"].astype(float) if "low" in getattr(raw, "columns", []) else None
+
+        close_a = _pick(rclose)
+        open_a = _pick(ropen)
+        high_a = _pick(rhigh)
+        low_a = _pick(rlow)
+        # 有效 bar：收盘价存在且为正
+        bar = np.isfinite(close_a) & (close_a > 0)
+        if not bar.any():
+            if np.any(W[:, j] > _EPS):
+                no_raw_codes.add(code)
+            continue
+        # 开盘价缺失（有 bar 但没开盘价）→ 当日**不可交易**（不造价）
+        open_missing = bar & ~(np.isfinite(open_a) & (open_a > 0))
+        if open_missing.any():
+            open_fallback_points += int(open_missing.sum())
+            bar = bar & ~open_missing
+        px_bar[:, j] = bar
+        px_open[:, j] = np.where(bar, np.nan_to_num(open_a, nan=0.0), 0.0)
+        # 估值价：收盘价；停牌（无 bar）沿用**最后有效收盘价**
+        px_val[:, j] = np.where(bar, np.nan_to_num(close_a, nan=0.0), 0.0)
+        if (~bar).any():
+            last = pd.Series(np.where(bar, close_a, np.nan)).ffill().to_numpy(dtype=float)
+            px_val[:, j] = np.where(np.isfinite(last), last, 0.0)
+
+        # ---- 物理约束：一字板（唯一实现在 core/limit_price.py）----
+        # ⚠️ 昨收取**该票自己上一根 K 线**的收盘（停牌跨天时交易所也用最后一个收盘价）
+        prev_close = np.full(T, np.nan)
+        prev_in_series = np.concatenate(([np.nan], rclose.to_numpy(dtype=float)[:-1]))
+        prev_close[has] = prev_in_series[take[has]]
+        thr_j = _limit_pct(code)
+        up_px, dn_px = _limit_prices(prev_close, thr_j)
+        one_up = bar & np.isfinite(up_px) & (up_px > 0) & (low_a >= up_px)
+        one_dn = bar & np.isfinite(dn_px) & (dn_px > 0) & (high_a <= dn_px)
+        m_buy_phys[:, j] = one_up
+        m_sell_phys[:, j] = one_dn
+
+        # ---- 买入成交价 / 目标换算价 ----
+        if buy_mode == BUY_MODE_LIMIT_TRIGGER:
+            # 诊断档：条件单在**涨停价**成交 → 成交价 = 涨停价（不是开盘价）
+            trig, up_trig = _limit_trigger_buy(
+                np.nan_to_num(close_a, nan=0.0), np.nan_to_num(high_a, nan=0.0),
+                np.nan_to_num(low_a, nan=0.0), np.nan_to_num(prev_close, nan=0.0), thr_j)
+            trig = np.asarray(trig, dtype=bool) & bar
+            up_trig = np.asarray(up_trig, dtype=float)
+            ok_px = trig & np.isfinite(up_trig) & (up_trig > 0)
+            trigger_fallback_points += int((trig & ~ok_px).sum())
+            px_ref[:, j] = np.where(ok_px, up_trig, px_open[:, j])
+            px_buy[:, j] = np.where(ok_px, up_trig, 0.0)
+            # ⚠️ 一字板当天归**物理拦截**（买不进），不再重复记成「条件单未触发」
+            m_trigger[:, j] = (~trig) & (~one_up)
+        else:
+            px_ref[:, j] = px_open[:, j]
+            px_buy[:, j] = px_open[:, j]
+        # ---- 卖出成交价 ----
+        if sell_mode == SELL_MODE_OPEN:
+            px_sell[:, j] = px_open[:, j]
+        else:
+            px_sell[:, j] = np.where(bar, np.nan_to_num(close_a, nan=0.0), 0.0)
+
+        # ---- 「涨停开盘应对」三档（策略主动撤单，只拦建仓）----
+        if limit_open_policy != _POLICY_KEEP and ropen is not None and rhigh is not None \
+                and rlow is not None:
+            acts = np.array([
+                _limit_open_action(float(ropen.iloc[i]), float(rhigh.iloc[i]),
+                                   float(rlow.iloc[i]), float(rclose.iloc[i]),
+                                   float(prev_in_series[i]) if np.isfinite(prev_in_series[i]) else 0.0,
+                                   thr_j, limit_open_policy)
+                for i in range(len(raw.index))])
+            m_cancel[:, j] = pd.Series(acts == _ACT_CANCEL, index=raw.index) \
+                .reindex(common).fillna(False).to_numpy()
+
+        # ---- 买入价上限（信号日收盘价，未复权）----
+        # ⚠️ 信号日 = 执行日的**上一个 common 交易日**（W 已右移一格）。
+        if max_buy_price is not None and float(max_buy_price) > 0:
+            sig_close = np.full(T, np.nan)
+            if T > 1:
+                sig_close[1:] = close_a[:-1]
+            px_sig_close[:, j] = sig_close      # 留痕：明细里报「判超限的那个价」
+            m_price_cap[:, j] = np.isfinite(sig_close) & (sig_close > float(max_buy_price))
+            m_price_undet[:, j] = ~np.isfinite(sig_close)
+
+    # ---- 买入时异动过滤（独立取数、lag=1，判不出来一律放行并计数）----
+    if abnormal_filter:
+        from formulas.abnormal import abnormal_block as _abnormal_block
         for j, code in enumerate(codes):
-            raw = raw_by_code.get(code)
-            if raw is None or "high" not in getattr(raw, "columns", []) \
-               or "low" not in getattr(raw, "columns", []) \
-               or "close" not in getattr(raw, "columns", []):
-                continue
-            rcols = {str(d)[:10]: i for i, d in enumerate(raw.index)}
-            rclose = raw["close"]
-            rhi = raw["high"]
-            rlo = raw["low"]
-            # 这里的 open 用于「涨停开盘应对」（keep/cancel/reseal）；缺列 → 判不了 → 不撤单。
-            # 建仓定价 / 新建仓收益用的是上面统一算好的 OC，不在这里重复取价。
-            ropen = raw["open"] if "open" in getattr(raw, "columns", []) else None
-            thr = _limit_pct(code)
-            target = W[:, j].copy()      # 策略目标权重
-            actual = np.zeros(T, dtype=np.float32)   # 实际持仓权重（成交之后）
-
-            # 异动状态：data.load_abnormal_for 已裁到 [start,end] 且 lag=1，
-            # 这里只做「买入时」查表，不重新计算、不另写判据（唯一实现在 formulas）。
-            ab_blocked = None
-            ab_undecidable = None
             ab_detail = (abnormal_by_code or {}).get(code)
-            if abnormal_filter and ab_detail is not None:
-                from formulas.abnormal import abnormal_block as _abnormal_block
-                # 对齐到回测的 common[t]（detail 索引与 common 同源），缺日按「判不出来」
-                aligned = ab_detail.reindex(common)
-                ab_blocked, ab_undecidable = _abnormal_block(aligned, abnormal_filter)
+            if ab_detail is None:
+                continue
+            aligned = ab_detail.reindex(common)
+            blocked, undet = _abnormal_block(aligned, abnormal_filter)
+            m_abnormal[:, j] = np.asarray(blocked, dtype=bool)
+            m_abnormal_undet[:, j] = np.asarray(undet, dtype=bool)
 
-            def _blocked(t: int, up: bool) -> bool:
-                """t 日是否一字板（up=True 判涨停买不进 / False 判跌停卖不出）。"""
-                i = rcols.get(common[t])
-                if i is None or i == 0:
-                    return False
-                pc = float(rclose.iloc[i - 1])
-                if pc <= 0:
-                    return False
-                hi, lo = float(rhi.iloc[i]), float(rlo.iloc[i])
-                return (_is_limit_up(hi, lo, pc, thr) if up
-                        else _is_limit_down(hi, lo, pc, thr))
+    # ---- 除权除息事件（送转股 + 现金分红）→ 按执行日归组 ----
+    # ⚠️ **只认「已实施」的记录**（_load_ex_dividends 内已过滤）：
+    #    预案类记录的除权日在未来 → 提前调整股数 = 前视偏差。
+    ex_by_day: dict[int, list[tuple[int, float, float]]] = {}
+    for j, per_day in _load_ex_dividends(ex_dividend_by_code, codes, common).items():
+        for t, (factor, dps) in per_day.items():
+            ex_by_day.setdefault(t, []).append((j, factor, dps))
 
-            def _cancel_by_policy(t: int) -> bool:
-                """t 日是否因「涨停开盘应对」策略而撤单（当日不建仓）。
-
-                口径在 `core/limit_price.py`（与统计层同一份）：
-                  keep   不撤单（现状）
-                  cancel 涨停开盘一律撤单
-                  reseal 炸板票只有「收盘仍封住涨停价」才进，否则撤单
-                ⚠️ 与「一字涨停买不进」**分开归因**：一字板是**物理约束**（板上全是买单），
-                策略撤单是**主动放弃** —— 两者的报告口径不能混。
-                """
-                if limit_open_policy == _POLICY_KEEP or ropen is None:
-                    return False
-                i = rcols.get(common[t])
-                if i is None or i == 0:
-                    return False
-                pc = float(rclose.iloc[i - 1])
-                if pc <= 0:
-                    return False
-                act = _limit_open_action(float(ropen.iloc[i]), float(rhi.iloc[i]),
-                                         float(rlo.iloc[i]), float(rclose.iloc[i]),
-                                         pc, thr, limit_open_policy)
-                return act == _ACT_CANCEL
-
-            def _signal_close(t: int) -> float:
-                """信号日（common[t-1]）**未复权**收盘价；缺失返回 NaN（判不出来）。
-
-                ⚠️ 必须用 raw_by_code 的原始价：绝对价格上限是用户看到的实际股价，
-                `close_by_code` 的 hfq 价经过复权缩放，与这个阈值不是一个量纲。
-                """
-                if t <= 0 or max_buy_price is None or float(max_buy_price) <= 0:
-                    return float("nan")
-                i = rcols.get(common[t - 1])
-                if i is None:
-                    return float("nan")
-                v = float(rclose.iloc[i])
-                return v if np.isfinite(v) and v > 0 else float("nan")
-
-            def _limit_trigger(t: int) -> tuple[bool, float]:
-                """执行日 t 的「涨停触发买入」判定 → (能否成交, 成交价=涨停价)。
-
-                口径在 `core/limit_price.py::limit_trigger_buy`（唯一实现）：
-                day1 收盘挂出的涨停价条件单，在 day2 触及涨停价即成交；
-                没触及 → 不触发；一字板（板上全是买单）→ 买不进（物理约束）。
-                ⚠️ 日线口径分不出盘中触板时刻 → 偏乐观，报告须声明。
-                """
-                i = rcols.get(common[t])
-                if i is None or i == 0:
-                    return (False, 0.0)
-                pc = float(rclose.iloc[i - 1])
-                if pc <= 0:
-                    return (False, 0.0)
-                return _limit_trigger_buy(float(rclose.iloc[i]), float(rhi.iloc[i]),
-                                          float(rlo.iloc[i]), pc, thr)
-
-            pending_sell = -1        # 被一字跌停挡住、尚未卖掉的清仓日（-1 = 没有待处理清仓）
-            sell_events: list[dict] = []      # 本票的清仓延后事件（价格在循环后统一补）
-            for t in range(T):
-                held = actual[t - 1] if t > 0 else 0.0
-                tgt = float(target[t])
-                if tgt > _EPS:
-                    if held <= _EPS:
-                        # 建仓：买不进就是空仓（不重分配给其他票）
-                        if _blocked(t, True):
-                            n_buy_blocked += 1
-                            blocked_builds.append({
-                                "code": code,
-                                # 执行日 = 权重生效那天（= 信号日的**隔日**）；
-                                # 信号日 = common[t-1]（t_b 日发出的权重 t_b+1 才生效）
-                                "date": common[t],
-                                "signal_date": common[t - 1] if t > 0 else "",
-                                "reason": "limit_up",
-                            })
-                            continue           # actual[t] 保持 0
-                        # 「涨停开盘应对」：策略撤单 → 当日不建仓。
-                        # 口径与上面的一字板**一致**：该份额度当日就是现金、
-                        # **不重分配给其他票**（引擎的每日重试保留：次日不再涨停开盘则自动补上）。
-                        if _cancel_by_policy(t):
-                            n_buy_canceled += 1
-                            canceled_weight += float(tgt)
-                            blocked_builds.append({
-                                "code": code,
-                                "date": common[t],
-                                "signal_date": common[t - 1] if t > 0 else "",
-                                "reason": "limit_open_cancel",
-                                "weight": float(tgt),
-                            })
-                            continue           # actual[t] 保持 0（该份额度当日为现金）
-                        # 买入时异动过滤：与一字板（物理约束）/ 撤单（策略主动放弃）
-                        # 并列的第三道拦截 —— 策略主动放弃（异动风险），单独归因。
-                        # state 来自 lag=1：t 日判定只用 t-1 收盘及更早数据，无前视。
-                        if ab_blocked is not None and bool(ab_blocked[t]):
-                            n_abnormal_skipped += 1
-                            abnormal_weight += float(tgt)
-                            blocked_builds.append({
-                                "code": code,
-                                "date": common[t],
-                                "signal_date": common[t - 1] if t > 0 else "",
-                                "reason": "abnormal",
-                                "filter_types": list(abnormal_filter),
-                                "weight": float(tgt),
-                            })
-                            abnormal_active_dates.add(common[t])
-                            continue           # actual[t] 保持 0（该份额度当日为现金）
-                        if ab_undecidable is not None and bool(ab_undecidable[t]):
-                            # 判不出来 = 不知道，不等于「没有」——默认放行，但显式计数，
-                            # 报告里要写清「本次有多少次是判不出来而放行的」。
-                            n_abnormal_undecidable += 1
-                        # 「涨停触发买入」口径：条件单没触发 / 一字板买不进 → 当日不建仓。
-                        # ⚠️ 与上面的一字板拦截**顺序**：一字板在前面已被拦下（物理约束，
-                        #    记 limit_up）；这里只处理「没触发」的正常情况。
-                        if buy_mode == BUY_MODE_LIMIT_TRIGGER:
-                            ok, _px = _limit_trigger(t)
-                            if not ok:
-                                n_limit_trigger_missed += 1
-                                limit_trigger_missed_weight += float(tgt)
-                                blocked_builds.append({
-                                    "code": code,
-                                    "date": common[t],
-                                    "signal_date": common[t - 1] if t > 0 else "",
-                                    "reason": "limit_trigger_missed",
-                                    "weight": float(tgt),
-                                })
-                                continue           # actual[t] 保持 0（该份额度当日为现金）
-                        # 买入价上限：信号日收盘价（未复权）高于上限 → 主动放弃建仓。
-                        # 与异动并列（策略主动放弃，非物理约束），份额度当日为现金不重分配。
-                        sig_close = _signal_close(t)
-                        if np.isfinite(sig_close):
-                            if sig_close > float(max_buy_price):
-                                n_price_skipped += 1
-                                price_skipped_weight += float(tgt)
-                                blocked_builds.append({
-                                    "code": code,
-                                    "date": common[t],
-                                    "signal_date": common[t - 1] if t > 0 else "",
-                                    "reason": "price_above_max",
-                                    "signal_close": round(sig_close, 2),
-                                    "max_price": float(max_buy_price),
-                                    "weight": float(tgt),
-                                })
-                                continue           # actual[t] 保持 0
-                        elif max_buy_price is not None and float(max_buy_price) > 0:
-                            # 价格取不到 = 不知道，不等于「没超过」——默认放行、显式计数
-                            n_price_undecidable += 1
-                    if pending_sell >= 0:
-                        # 延后清仓期间策略又改主意（重新要这只票）→ 这次清仓**没发生**
-                        sell_events.append({
-                            "code": code,
-                            "planned_date": common[pending_sell],   # 原本要清仓那天
-                            "date": "",                              # 没卖出去
-                            "deferred_days": t - pending_sell,        # 被挡了几天
-                            "status": "cancelled",
-                            "reason": "limit_down",
-                        })
-                        pending_sell = -1
-                    actual[t] = tgt             # 有仓或买得进 → 按目标权重持有
-                else:
-                    if held <= _EPS:
-                        continue               # 本来就空仓
-                    if _blocked(t, False):
-                        actual[t] = held        # 卖不掉 → 继续持有原权重
-                        n_sell_deferred += 1
-                        if pending_sell < 0:
-                            pending_sell = t    # 第一次被挡 → 记下「原本要清仓那天」
-                        continue
-                    actual[t] = 0.0             # 卖得掉 → 清零
-                    if pending_sell >= 0:
-                        # 延后到今天才卖得掉 → **实际卖出日 = 今天**（开板那天），
-                        # 卖出价 = 实际卖出日收盘价（卖出侧按执行日收盘成交）
-                        sell_events.append({
-                            "code": code,
-                            "planned_date": common[pending_sell],
-                            "date": common[t],
-                            "deferred_days": t - pending_sell,
-                            "status": "sold",
-                            "reason": "limit_down",
-                        })
-                        pending_sell = -1
-            # 卖出价（未复权收盘价）：实际卖出日停牌没有 K 线时，
-            # 取该日之前最后一个有效收盘价（与成交明细的取价口径一致）。
-            raw_dates = sorted(rcols.keys())
-            for ev in sell_events:
-                if ev.get("date"):
-                    ev["price"] = _close_at_or_before(rclose, raw_dates, ev["date"])
-            deferred_sells.extend(sell_events)
-            W[:, j] = actual
-
-    rate = commission + slippage
-
-    nav = np.empty(T, dtype=float)
-    nav[0] = float(initial_capital)
+    # ══════════════════════════════════════════════════════════════════
+    # 账本与逐日递推
+    # ══════════════════════════════════════════════════════════════════
+    ledger = SharesLedger(codes=codes, initial_capital=initial_capital, lot_size=lot_size)
+    nav = np.zeros(T, dtype=float)
     ret = np.zeros(T, dtype=float)
-    util = np.zeros(T, dtype=float)          # Σw_t：执行日收盘后的在场仓位（开盘买入计入）
-    n_pos = np.zeros(T, dtype=float)         # 当日非零持仓只数
-    turnover = np.zeros(T, dtype=float)      # Σ|Δw|
-    n_events = 0                             # 权重变动次数
-    dw_all = np.zeros((T, C), dtype=np.float32)   # 逐日 Δw，供逐笔明细复用
-    amt_all = np.zeros((T, C), dtype=np.float32)  # 买入/卖出金额（正=买，负=卖），与逐笔同源
-    open_fallback_points = 0                 # 新建仓拿不到开盘价、退回收盘价口径的次数
-    # 涨停触发口径下拿不到涨停价、退回收盘价口径的次数（与上面**分开**，口径不同）
-    trigger_fallback_points = 0
-    # 成本累计（按类型分桶）：净值被成本吃光时，用户需要一眼看出是哪一项吃掉的。
-    # 实测：日频调仓 top_n=20 的 MACD 年换手 139 倍，仅成本一年就吃掉约 32%——
-    # 净值 -100% 时若没有这几个字段，用户只会以为「策略失效」，看不到真凶。
+    util = np.zeros(T, dtype=float)      # 收盘时的持仓占净值比例
+    n_pos = np.zeros(T, dtype=float)     # 当日持仓只数（股数 > 0）
+    turnover = np.zeros(T, dtype=float)  # (买入额 + 卖出额) / 昨日净值
+    n_events = 0                         # 目标权重变动次数（信号层口径，跨成交模型可比）
     cost_sum = {"commission": 0.0, "stamp_duty": 0.0, "slippage": 0.0, "min_commission": 0.0}
     cost_total = 0.0
-
-    # 「破产」截断：组合净值跌破 ruin_threshold × 初始资金（None=不截断；0.0=归零即断）
-    # 时清掉所有持仓，其后交易日强制空仓、净值冻结；逐笔明细（用 W/dw_all）也随之截断。
+    # 逐日成交事件（真实现金流）→ 供逐笔明细与成本分桶复用
+    # 结构：{列下标: [(t, code, shares, price, cost, amount), ...]}
+    buy_events: dict[int, list[tuple]] = {}
+    sell_events: dict[int, list[tuple]] = {}
+    ex_events_log: dict[int, list[tuple]] = {}
+    # ---- 成交受限的计数与明细 ----
+    n_buy_blocked = 0        # 一字涨停 → 买不进（物理约束）
+    n_sell_deferred = 0      # 一字跌停 → 卖不出（延后到能卖那天）
+    n_buy_canceled = 0       # 「涨停开盘应对」撤单 → 放弃建仓（策略主动）
+    canceled_weight = 0.0    # 被撤单的建仓涉及的目标权重合计
+    n_abnormal_skipped = 0   # 异动过滤命中 → 放弃建仓（策略主动）
+    abnormal_weight = 0.0
+    n_abnormal_undecidable = 0   # 异动判不出来（valid=False）而默认放行的次数
+    abnormal_active_dates: set[str] = set()
+    n_price_skipped = 0      # 买入价上限 → 放弃建仓（策略主动）
+    price_skipped_weight = 0.0
+    n_price_undecidable = 0  # 信号日收盘价缺失而默认放行的次数
+    n_limit_trigger_missed = 0   # 涨停触发未命中 → 当日不买（诊断档）
+    limit_trigger_missed_weight = 0.0
+    blocked_builds: list[dict] = []   # 买入被拦的逐条明细
+    deferred_sells: list[dict] = []   # 清仓延后的逐条明细
+    pending_sell: dict[int, int] = {}  # 列下标 → 首次被跌停挡住的执行日下标
+    # ---- 破产（阈值截断 / 净值归零）----
     bankrupt_idx = -1
-    # ⚠️ **「标记」与「截断」是两件事，不能共用一个门控**（这是实测出来的坑）：
-    #   截断 = 行为（要不要清仓冻结）→ 由 ruin_threshold 控制，None = 不截断（现状口径）；
-    #   标记 = 事实（净值有没有变负）→ **必须无条件判定**。
-    # 旧写法把检测放在 `ruin_threshold is not None` 里面 → 默认 None（不截断）时
-    # 净值可以一路跌到 -141 万，`bankrupt` 却仍写 false，与同报告的 equity 直接矛盾
-    # （实测 YHDNS 12/7 报告：equity 末值 -797523，metrics.bankrupt=false）。
-    # 报告读者据此判断「这份报告的绩效数字能不能引用」—— 标记错了，结论就错了。
-    # 所以这里**独立**记录「净值首次跌破 0 的那一天」，与截断开关无关。
     nav_zero_idx = -1
 
     for t in range(T):
         if bankrupt_idx >= 0:
-            wp = np.zeros(C)
-            W[t] = 0.0                      # 已破产：清仓，后续交易日强制空仓
-        else:
-            wp = W[t - 1] if t > 0 else np.zeros(C)
-        wt = W[t]
-        dw = wt - wp
-        buy_w = np.clip(dw, 0.0, None)       # 执行日开盘买入 → 只吃 open→close
-        sell_w = np.clip(-dw, 0.0, None)     # 执行日收盘卖出 → 吃完整 close→close
-        dw_all[t] = dw
-        # 新建仓的收益比：v3 = 开盘价→收盘；涨停触发口径 = 涨停价→收盘。
-        # ⚠️ 两种口径**只在这里分叉**（OC / OC_TRIGGER），其余（卖出、成本、严格成交
-        #   模型、逐笔明细）完全共用 → 对照实验的唯一变量就是买入价。
-        buy_ratio = OC_TRIGGER[t] if buy_mode == BUY_MODE_LIMIT_TRIGGER else OC[t]
-        # 卖出价口径（close = 执行日收盘 / open = 执行日开盘）：
-        #   close：存量持仓 wp 全部吃 close(t-1)→close(t)（v3 现状）
-        #   open ：**被卖出的那部分**在 t 日开盘就成交 → 只能吃
-        #          open(t)/close(t-1) − 1；剩下的继续吃 close(t-1)→close(t)。
-        #          而 open(t)/close(t-1) = OC(t) × (1 + R(t))（开盘→收盘 × 收盘→收盘）。
-        # ⚠️ close 档退化后（拿不到开盘价 → OC=1.0）该式自动回到 R(t) → 优雅降级。
-        if sell_mode == SELL_MODE_OPEN:
-            sell_ret = OC[t] * (1.0 + R[t]) - 1.0
-            gross = float(((wp - sell_w) * R[t]).sum()
-                          + (sell_w * sell_ret).sum()
-                          + (buy_w * (buy_ratio - 1.0)).sum())
-        else:
-            gross = float((wp * R[t]).sum() + (buy_w * (buy_ratio - 1.0)).sum())
-        util[t] = float(wt.sum())
-        n_pos[t] = int((wt > _EPS).sum())
-        turnover[t] = float(np.abs(dw).sum())
-        n_events += int((np.abs(dw) > _EPS).sum())
-        if np.any(buy_w > _EPS):
-            # ⚠️ 「拿不到开盘价」的告警**只对 v3 口径有意义**：
-            #    涨停触发口径压根不用开盘价（用涨停价）→ 不能拿 OPEN_VALID 判它。
-            if buy_mode == BUY_MODE_LIMIT_TRIGGER:
-                trigger_fallback_points += int(((buy_w > _EPS) & ~TRIGGER_VALID[t]).sum())
-            else:
-                open_fallback_points += int(((buy_w > _EPS) & ~OPEN_VALID[t]).sum())
+            # 已破产：清仓冻结（阈值触发的**行为**）。
+            # 持仓按当日收盘价变现 → 此后净值就是现金（冻结），不再随行情变动。
+            for j in np.flatnonzero(ledger.shares > 0):
+                px = float(px_val[t, j])
+                if px > 0:
+                    ledger.sell(int(j), int(ledger.shares[j]), px, 0.0)
+            nav[t] = ledger.cash
+            ret[t] = 0.0
+            util[t] = 0.0
+            n_pos[t] = 0
+            turnover[t] = 0.0
+            continue
 
-        # 买入按执行日开盘时的名义仓位计价；卖出按执行日收盘、扣成本前的净值计价。
-        # t=0 因信号整体右移必为空仓（W[0]=0），没有「白送首日建仓成本」的口子。
+        # ---- 1) 除权：送转股加股 + 现金分红到账（必须在成交之前）----
+        for (j, factor, dps) in ex_by_day.get(t, ()):
+            added, dividend = ledger.apply_ex_dividend(j, factor, dps)
+            if added or dividend:
+                # 记进逐笔 → 明细的股数/金额与账本一致（送股不是成交，
+                # 但它改变了持仓股数 → 不记的话明细的股数会与净值对不上）
+                ex_events_log.setdefault(j, []).append((t, codes[j], added, dividend))
+
         nav_prev = nav[t - 1] if t > 0 else float(initial_capital)
-        nav_pre_cost = nav_prev * (1.0 + gross)
-        buy = buy_w * nav_prev
-        sell = sell_w * nav_pre_cost
-        amt_all[t] = np.where(buy_w > _EPS, buy, -sell).astype(np.float32)
-        cost_slip = float((buy.sum() + sell.sum()) * slippage)
-        cost_duty = float(sell.sum() * stamp_duty)
-        if min_commission > 0:
-            b_ok, s_ok = buy_w > _EPS, sell_w > _EPS
-            # 拆成「按比例部分」与「最低佣金补足部分」，两者之和才是真实佣金
-            floor = float(np.where(b_ok, np.maximum(buy * commission, min_commission), 0.0).sum()
-                          + np.where(s_ok, np.maximum(sell * commission, min_commission), 0.0).sum())
-            cost_pro = float((buy.sum() + sell.sum()) * commission)
-            cost_min = max(0.0, floor - cost_pro)
-        else:
-            cost_pro = float((buy.sum() + sell.sum()) * commission)
-            cost_min = 0.0
-        cost = cost_pro + cost_min + cost_slip + cost_duty
-        cost_sum["commission"] += cost_pro
-        cost_sum["min_commission"] += cost_min
-        cost_sum["slippage"] += cost_slip
-        cost_sum["stamp_duty"] += cost_duty
-        cost_total += cost
+        if nav_prev <= 0:
+            nav_prev = float(initial_capital)
+        w_t = W[t].astype(np.float64)
 
-        ret[t] = gross - (cost / nav_prev if nav_prev > 0 else 0.0)
-        nav[t] = nav_pre_cost - cost
-        # 破产检测（截断）：仅未破产时判一次；nav[t] 已含当日（破产当天仍是原持仓）
-        if bankrupt_idx < 0 and ruin_threshold is not None:
-            _limit = initial_capital * ruin_threshold
-            if nav[t] <= _limit:
-                bankrupt_idx = t
-        # 破产标记（事实）：净值首次跌破 0 —— **无条件判定**，与 ruin_threshold 无关。
-        # ⚠️ 必须与上面的截断检测**分开**：ruin_threshold=None 时不截断（净值继续算），
-        #    但净值已经变负这件事本身必须被如实标记出来。
-        if nav_zero_idx < 0 and nav[t] <= 0:
+        # ---- 2) 开盘价口径的组合总资产 → 目标股数 ----
+        # 持仓按**开盘价**估值（当日的执行价）→ 目标市值与目标股数同一基准。
+        # 不可交易的持仓（停牌）按最后有效收盘价估值。
+        val_open = np.where(px_bar[t], px_open[t], px_val[t]).astype(np.float64)
+        nav_open = ledger.cash + float(np.dot(ledger.shares.astype(np.float64), val_open))
+
+        tradable = px_bar[t]
+        held = ledger.shares.astype(np.float64)
+        # 目标股数：可成交且目标权重>0 → floor 到整手；可成交且目标权重=0 → 清仓；
+        # 不可成交（停牌）→ 保持原股数（当日无法调仓）
+        target = np.where(tradable, 0.0, held)
+        ok = tradable & (w_t > 0) & (px_ref[t] > 0)
+        if ok.any():
+            raw_target = w_t[ok] * nav_open / px_ref[t][ok].astype(np.float64)
+            if lot_size > 0:
+                target[ok] = np.floor(raw_target / lot_size) * lot_size
+            else:
+                target[ok] = np.floor(raw_target)
+
+        diff = target - held
+        buy_sh = np.maximum(diff, 0.0)
+        sell_sh = np.maximum(-diff, 0.0)
+        # 买入必须整手（A 股规则：买入 100 股的整数倍）
+        if lot_size > 0:
+            buy_sh = np.floor(buy_sh / lot_size) * lot_size
+        # ⚠️ 卖出的**剩余持仓**必须仍是整手（A 股：不足 100 股要一次性卖出）
+        #    → 卖出量向下取整到「剩余 = 整手」，否则会留下零股。
+        if lot_size > 0:
+            keep = np.floor((held - sell_sh) / lot_size) * lot_size
+            sell_sh = held - keep
+
+        # ---- 3) 成交约束（物理约束与策略主动放弃**分开归因**）----
+        is_build = held <= 0     # 建仓（从零建仓）才受策略主动约束
+        want_buy = buy_sh > 0
+        want_sell = sell_sh > 0
+        # 物理约束：涨停板上全是买单 → **买不进**（任何买入都拦）；
+        #           跌停板上全是卖单 → **卖不出**（任何卖出都拦）。
+        blocked_buy_phys = m_buy_phys[t] & want_buy
+        blocked_sell_phys = m_sell_phys[t] & want_sell
+        # 策略主动放弃：只拦**建仓**（已持有的按目标继续持有，不受这些条件影响）
+        blocked_cancel = m_cancel[t] & want_buy & is_build
+        blocked_abnormal = m_abnormal[t] & want_buy & is_build
+        blocked_price = m_price_cap[t] & want_buy & is_build
+        blocked_trigger = m_trigger[t] & want_buy
+
+        # ---- 4) 成交：默认档先卖后买（同一开盘价点 → 卖出所得当日可用）----
+        # ⚠️ 收盘卖档：卖出在**收盘**、买入在**开盘** → 卖出所得当日收盘才到账，
+        #    **当日买入用不到** → 买入预算只能是昨收结转的现金（与 v3 同期语义）。
+        sell_first = (sell_mode == SELL_MODE_OPEN)
+        buy_px = px_buy[t].astype(np.float64)
+        sell_px = px_sell[t].astype(np.float64)
+        buy_gross = 0.0
+        sell_gross = 0.0
+
+        def _do_sells(_t=t):
+            """执行卖出 → 现金进账。返回卖出毛额。"""
+            nonlocal sell_gross, cost_total
+            gross = 0.0
+            for j in np.flatnonzero(want_sell & ~blocked_sell_phys):
+                j = int(j)
+                sh = int(sell_sh[j])
+                px = float(sell_px[j])
+                if sh <= 0 or px <= 0:
+                    continue
+                amt = sh * px
+                cost = _trade_cost(amt, commission, stamp_duty, slippage, min_commission,
+                                   is_sell=True)
+                ledger.sell(j, sh, px, cost)
+                sell_events.setdefault(j, []).append((_t, codes[j], sh, px, cost, amt))
+                gross += amt
+                cost_total += cost
+                pro = amt * commission
+                com = max(pro, min_commission) if min_commission > 0 else pro
+                cost_sum["commission"] += pro
+                cost_sum["min_commission"] += max(0.0, com - pro)
+                cost_sum["stamp_duty"] += amt * stamp_duty
+                cost_sum["slippage"] += amt * slippage
+                if j in pending_sell:
+                    pt = pending_sell.pop(j)
+                    deferred_sells.append({
+                        "code": codes[j], "planned_date": common[pt],
+                        "date": common[_t], "deferred_days": _t - pt,
+                        "status": "sold", "reason": "limit_down", "price": px})
+            sell_gross += gross
+            return gross
+
+        def _do_buys(budget, _t=t):
+            """执行买入 → 现金出账（受现金余额约束）。返回买入毛额。"""
+            nonlocal buy_gross, cost_total
+            gross = 0.0
+            idx = np.flatnonzero(want_buy & ~blocked_buy_phys & ~blocked_cancel
+                                 & ~blocked_abnormal & ~blocked_price & ~blocked_trigger)
+            if not idx.size:
+                return gross
+            want = buy_sh[idx]
+            prices = buy_px[idx]
+            got, _spent, capped = allocate_buys(want, prices, budget, lot_size)
+            if capped:
+                ledger.cash_capped_buys += 1
+                ledger.cash_capped_shares += int((want - got.astype(np.float64)).sum())
+            for k, j in enumerate(idx):
+                j = int(j)
+                sh = int(got[k])
+                if sh <= 0:
+                    ledger.cash_blocked_buys += 1
+                    continue
+                px = float(prices[k])
+                amt = sh * px
+                cost = _trade_cost(amt, commission, stamp_duty, slippage, min_commission,
+                                   is_sell=False)
+                ledger.buy(j, sh, px, cost)
+                buy_events.setdefault(j, []).append((_t, codes[j], sh, px, cost, amt))
+                gross += amt
+                cost_total += cost
+                pro = amt * commission
+                com = max(pro, min_commission) if min_commission > 0 else pro
+                cost_sum["commission"] += pro
+                cost_sum["min_commission"] += max(0.0, com - pro)
+                cost_sum["slippage"] += amt * slippage
+            buy_gross += gross
+            return gross
+
+        if sell_first:
+            # 同一开盘价点：先卖后买 → 卖出所得当日可用
+            _do_sells()
+            _do_buys(ledger.cash)
+        else:
+            # 收盘卖档：买入在开盘、卖出在收盘 → 当日买入只能用昨收结转的现金
+            _do_buys(ledger.cash)
+            _do_sells()
+
+        # ---- 5) 约束未通过的那些：计数 + 逐条明细 ----
+        for j in np.flatnonzero(blocked_buy_phys):
+            j = int(j)
+            n_buy_blocked += 1
+            blocked_builds.append({
+                "code": codes[j], "date": common[t],
+                "signal_date": common[t - 1] if t > 0 else "",
+                "reason": "limit_up", "weight": float(w_t[j])})
+        for j in np.flatnonzero(blocked_cancel):
+            j = int(j)
+            n_buy_canceled += 1
+            canceled_weight += float(w_t[j])
+            blocked_builds.append({
+                "code": codes[j], "date": common[t],
+                "signal_date": common[t - 1] if t > 0 else "",
+                "reason": "limit_open_cancel", "weight": float(w_t[j])})
+        for j in np.flatnonzero(blocked_abnormal):
+            j = int(j)
+            n_abnormal_skipped += 1
+            abnormal_weight += float(w_t[j])
+            blocked_builds.append({
+                "code": codes[j], "date": common[t],
+                "signal_date": common[t - 1] if t > 0 else "",
+                "reason": "abnormal", "filter_types": list(abnormal_filter),
+                "weight": float(w_t[j])})
+            abnormal_active_dates.add(common[t])
+        for j in np.flatnonzero(blocked_price):
+            j = int(j)
+            n_price_skipped += 1
+            price_skipped_weight += float(w_t[j])
+            # ⚠️ `signal_close` = 信号日未复权收盘价（判超限的那个价）→
+            #    报告读者要靠它核对「为什么被拦」，不能只给「超过上限」这个结论。
+            _sig_px = float(px_sig_close[t, j])
+            blocked_builds.append({
+                "code": codes[j], "date": common[t],
+                "signal_date": common[t - 1] if t > 0 else "",
+                "reason": "price_above_max", "max_price": float(max_buy_price),
+                "signal_close": (round(_sig_px, 2) if _sig_px > 0 else None),
+                "weight": float(w_t[j])})
+        for j in np.flatnonzero(blocked_trigger):
+            j = int(j)
+            n_limit_trigger_missed += 1
+            limit_trigger_missed_weight += float(w_t[j])
+            blocked_builds.append({
+                "code": codes[j], "date": common[t],
+                "signal_date": common[t - 1] if t > 0 else "",
+                "reason": "limit_trigger_missed", "weight": float(w_t[j])})
+        for j in np.flatnonzero(blocked_sell_phys):
+            j = int(j)
+            n_sell_deferred += 1
+            if j not in pending_sell:
+                pending_sell[j] = t
+        # 判不出来 = 不知道 ≠ 没有 → 默认放行，但显式计数
+        n_abnormal_undecidable += int((m_abnormal_undet[t] & want_buy & is_build).sum())
+        n_price_undecidable += int((m_price_undet[t] & want_buy & is_build).sum())
+        # 延后清仓作废（策略改主意 → 不再需要卖）
+        for j in list(pending_sell):
+            if sell_sh[j] <= 0:
+                pt = pending_sell.pop(j)
+                deferred_sells.append({
+                    "code": codes[j], "planned_date": common[pt], "date": "",
+                    "deferred_days": t - pt, "status": "cancelled",
+                    "reason": "limit_down"})
+
+        # ---- 6) 收盘估值：净值 = 现金 + Σ 股数 × 未复权收盘价 ----
+        mv_close = float(np.dot(ledger.shares.astype(np.float64),
+                                px_val[t].astype(np.float64)))
+        nav_now = ledger.cash + mv_close
+        nav[t] = nav_now
+        ret[t] = (nav_now / nav_prev - 1.0) if nav_prev > 0 else 0.0
+        turnover[t] = ((buy_gross + sell_gross) / nav_prev) if nav_prev > 0 else 0.0
+        util[t] = (mv_close / nav_now) if nav_now > 0 else 0.0
+        n_pos[t] = int((ledger.shares > 0).sum())
+        # 目标权重变动次数（信号层口径，与成交模型无关 → 跨口径可比）
+        if t > 0:
+            n_events += int((np.abs(W[t] - W[t - 1]) > _EPS).sum())
+        # ---- 破产检测：**标记（事实）与截断（行为）分开** ----
+        # 截断 = 阈值触发 → 清仓冻结（bankrupt_idx）
+        if ruin_threshold is not None and nav_now <= float(initial_capital) * ruin_threshold:
+            bankrupt_idx = t
+        # 标记 = 净值真的跌到 ≤ 0 → **无条件判定**，与 ruin_threshold 无关
+        if nav_zero_idx < 0 and nav_now <= 0:
             nav_zero_idx = t
 
+    ret_s = pd.Series(ret, index=common)
+    ret_s = pd.Series(ret, index=common)
     ret_s = pd.Series(ret, index=common)
     nav_s = pd.Series(nav, index=common)
 
@@ -972,10 +1098,22 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             f"（如 {sample}）。这些日按 0 收益计入，**净值与真实行情存在偏差**，"
             f"建议刷新对应股票的复权因子后重跑。")
     if open_fallback_points:
+        # ⚠️ 新引擎口径：缺开盘价 → 该「交易日×票」**整日不可交易**（不买也不卖），
+        #    **不是**「退回收盘价成交」。文案必须按实际行为写，否则读者会误判成交价。
         flags.append(
-            f"open_price_fallback: {open_fallback_points} 个新建仓「交易日×票」拿不到有效"
-            "未复权开盘价，已退回收盘价口径定价并计 open→close 收益；这批成交价不是次日开盘价，"
-            "报告与实盘会有偏差，建议补齐对应标的的 raw 行情后重跑。")
+            f"open_price_missing: {open_fallback_points} 个「交易日×票」拿不到有效未复权开盘价"
+            " → 这些日子该票**整日不可交易**（不买也不卖；持仓按最后有效收盘价估值）。"
+            "这不是「用收盘价成交」的降级 → 报告与实盘会有偏差，"
+            "建议补齐对应标的的 raw 行情后重跑。")
+    if no_raw_codes:
+        # ⚠️ **有目标权重却拿不到未复权行情** → 该票的目标**根本无法执行**
+        #    （引擎不造价、不静默当「不建仓」）→ 必须显式告警：
+        #    否则读者看到「少了几只票的持仓」却不知道是数据缺失。
+        sample = "、".join(sorted(no_raw_codes)[:8])
+        flags.append(
+            f"no_raw_price: {len(no_raw_codes)} 只票有目标权重但**拿不到未复权行情**"
+            f"（如 {sample}）→ 这些票的目标仓位**无法执行**（引擎不造价、不静默跳过）。"
+            "请确认这些标的的日线数据已下载完整后重跑。")
     if buy_mode == BUY_MODE_LIMIT_TRIGGER:
         # ⚠️ 诊断口径的**已知近似必须显式声明**（不说 = 静默高估可达性）。
         flags.append(
@@ -984,19 +1122,19 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             f"（没等到涨停价）而未成交，该份额度当日为现金、不重分配。"
             "⚠️ **日线口径分不出盘中触板时刻**：把「当天触及过涨停价」当成「在涨停价成交」，"
             "而实盘里「触及但整封死」的部分其实买不进 → 本口径**高估可达性**。"
-            "本档位仅用于诊断，不可与 v3（隔日开盘买入）数字直接对比。")
+            "本档位仅用于诊断，不可与默认档（隔日开盘买入）数字直接对比。")
     if trigger_fallback_points:
         flags.append(
-            f"limit_trigger_price_fallback: {trigger_fallback_points} 个新建仓「交易日×票」"
-            "拿不到有效涨停价，已退回收盘价口径定价；这批成交价不是涨停价。")
-    if sell_mode == SELL_MODE_OPEN:
-        # ⚠️ 卖出价口径变了 → **必须显式声明**（否则与 v3 的数字被误当同口径对比）。
+            f"limit_trigger_price_missing: {trigger_fallback_points} 个「交易日×票」"
+            "触发了涨停价条件单但**拿不到有效涨停价** → 这些建仓**没有成交**"
+            "（该份额度当日是现金、不重分配）。")
+    if sell_mode == SELL_MODE_CLOSE:
+        # ⚠️ 非默认档（卖出按收盘价）→ **必须显式声明**（否则与默认档的数字被误当同口径对比）。
         flags.append(
-            "sell_price_open: 卖出价口径 = **执行日开盘价**（信号发出后的隔日开盘）"
-            "，而 v3 用的是执行日收盘价 → **本报告的绩效数字不可与 v3 直接对比**"
-            "（metrics.schema_version 已随之升到 4）。"
-            "⚠️ 日线口径下「开盘卖」= 开盘集合竞价瞬间成交，实际可能成交不到"
-            "（开盘即跌停 / 涨停价被抢）→ 本口径**偏乐观**。")
+            "sell_price_close: 卖出价口径 = **执行日收盘价**（备选档），"
+            "默认档是执行日开盘价 → **本报告的绩效数字不可与默认档直接对比**"
+            "（metrics.schema_version 已随之升档）。"
+            "⚠️ 本档位下卖出所得**当日收盘才到账** → 当日买入只能用昨收结转的现金。")
     if capped_points:
         flags.append(
             f"position_cap: 单股仓位上限 {cap:.2%} 生效 —— {len(capped_codes)} 只票的"
@@ -1102,10 +1240,16 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         flags.append("benchmark_unavailable: 未提供指数行情，alpha/beta/IR 未计算")
 
     # ---- 逐笔明细（现金流归因，与 equity 同口径）----
-    trades, per_stock, closed_all = _build_trades(
-        codes, common, W, dw_all, amt_all, nav, raw_by_code or {},
-        lot_size, commission, stamp_duty, slippage, min_commission,
-        buy_mode=buy_mode, sell_mode=sell_mode)
+    # ⚠️ 股数口径：逐笔**直接来自净值递推时产生的成交事件** → 与净值同源，
+    #    不可能漂移（旧版是从 W/dw_all 反推，金额与 shares 对不上）。
+    from strategies.core.trades_shares import _build_trades_shares
+    # ⚠️ 成交事件**已经按列下标分组**（引擎里就是 {j: [...]}）→ 直接传，
+    #    不在这里再转一道：多一次转换 = 多一处可能与账本漂移的地方。
+    trades, per_stock, closed_all = _build_trades_shares(
+        codes, common, raw_by_code or {},
+        buy_events, sell_events, ex_events_log,
+        ledger.positions(),
+        reasons_index=_TRADE_REASONS)
 
     # `eff` = **已平仓**的持仓段（不含 mark-to-market 的未平仓段）。
     # ⚠️ 这里**不能**再按 `shares > 0` 过滤：净值是权重口径、根本不模拟股数，
@@ -1152,20 +1296,22 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     if nav_zero_idx >= 0 and bankrupt_idx >= 0 and nav_zero_idx < bankrupt_idx:
         broke_idx = nav_zero_idx
 
+    # 成交口径 → (schema_version, equity_model)：**唯一实现**在 EXECUTION_PROFILES。
+    # ⚠️ 不在这里写 if/else：那份映射一旦与登记表漂移，
+    #    报告就会自证一个「实际没算」的档位 → 两份报告静默错配。
+    schema_version, equity_model = execution_profile(buy_mode, sell_mode)
+
     metrics = {
-        # ⚠️ **schema_version 随成交口径走**：默认口径（隔日开盘买 + 隔日收盘卖）
-        #    保持 3 → 历史 v3 报告仍可比；任一成交价变更 → 4（旧新不可直接对比）。
-        "schema_version": (SCHEMA_VERSION
-                           if (buy_mode == BUY_MODE_OPEN and sell_mode == SELL_MODE_CLOSE)
-                           else SCHEMA_VERSION_ALT),
-        # 口径标识：信号日次日开盘买 / 次日收盘卖 + 一字板买不进即空仓 /
-        # 跌停卖不出即延后清仓 → 净值已含这些约束。整手 / 停牌仍只影响明细可行性。
+        # ⚠️ **schema_version 随成交口径走**（登记表 EXECUTION_PROFILES）：
+        #    任何改变净值/绩效数字的口径变更 → 必须分配**新的**版本号，
+        #    旧报告与新报告**不可直接对比**。
+        "schema_version": schema_version,
+        # 口径标识：显式资金+股数、每日再平衡到目标、开盘定价（默认档）
+        # + 一字板买不进即空仓 / 跌停卖不出即延后清仓 → 净值已含这些约束。
         # ⚠️ 成交价模型随 buy_mode / sell_mode 变 → 报告必须能自证用的哪一档，
         #    否则新旧数字会被误当成同口径对比。
-        "equity_model": (EXEC_MODEL_LIMIT_TRIGGER
-                         if buy_mode == BUY_MODE_LIMIT_TRIGGER else EXECUTION_MODEL),
-        "execution_model": (EXEC_MODEL_LIMIT_TRIGGER
-                            if buy_mode == BUY_MODE_LIMIT_TRIGGER else EXECUTION_MODEL),
+        "equity_model": equity_model,
+        "execution_model": equity_model,
         "buy_mode": buy_mode,
         "sell_mode": sell_mode,
         "total_return": total_return,
@@ -1221,7 +1367,23 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         "position_cap": cap,
         "position_capped_codes": len(capped_codes),
         "position_capped_points": capped_points,
+        # ---- 现金约束（新口径的关键行为差异，必须暴露）----
+        # ⚠️ 旧权重口径下买入额与卖出额**各自独立计算**，隐含「资金无限可用」；
+        #    新口径有**真实现金余额** → 当日买入额 > 可用现金时按比例削减。
+        #    不把这三个计数暴露出来 → 用户看到「仓位比预期低」却不知道原因。
+        "cash_capped_buys": int(ledger.cash_capped_buys),
+        "cash_capped_shares": int(ledger.cash_capped_shares),
+        "cash_blocked_buys": int(ledger.cash_blocked_buys),
+        # 有目标权重却拿不到未复权行情 → 目标无法执行的票数（引擎不造价）
+        "no_raw_price_codes": len(no_raw_codes),
     }
+    if ledger.cash_capped_buys or ledger.cash_blocked_buys:
+        flags.append(
+            f"cash_constraint: 现金约束生效 —— {ledger.cash_capped_buys} 次建仓因"
+            f"**可用现金不足**被按比例削减（共削减 {ledger.cash_capped_shares} 股），"
+            f"另有 {ledger.cash_blocked_buys} 次连一手都买不起而放弃。"
+            "旧权重口径隐含「资金无限可用」，故这些建仓在旧口径下会全额成交 —— "
+            "两档数字不可直接对比。")
 
     # 单票破产标记：某票累计收益使 (1+total_return) 跌破 ruin_threshold 时标 bankrupt。
     if ruin_threshold is not None:
@@ -1294,255 +1456,6 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     })
 
 
-def _build_trades(codes, common, W, dw_all, amt_all, nav, raw_by_code,
-                  lot_size, commission, stamp_duty, slippage, min_commission,
-                  buy_mode=BUY_MODE_OPEN, sell_mode=SELL_MODE_CLOSE):
-    """逐笔「一买一卖」明细 + 逐票汇总（现金流归因，与 equity 同一套成本公式）。
-
-    `amt_all` 是 compute() 已按执行日口径算好的金额（正=开盘买入 / 负=收盘卖出），
-    逐笔直接复用，避免这里再用 nav_prev 重算一遍导致与 equity 漂移。
-    买入价取执行日未复权开盘价，卖出价取执行日未复权收盘价。
-
-    向量化：先用 numpy 一次比较定位「权重真的变了」的下标，只对这些下标做 Python 迭代。
-    全市场 5559 只 × 700 天若逐日 Python 循环是 390 万次迭代，报告生成会卡到不可接受。
-
-    pnl = 期末持仓市值 + Σ卖出金额 − Σ买入金额 − 该票分摊的成本
-    跨票加总与净值变动**不逐分相等**（复利交叉项），但口径一致、可核对。
-    """
-    trades: list[dict] = []
-    per_stock: list[dict] = []
-    closed_all = 0
-    ev_t, ev_j = np.nonzero(np.abs(dw_all) > _EPS)
-
-    # code → 列下标。**不能用 codes.index(code)**：那在 per-code 循环里是
-    # O(C²)，全市场 5559 只就是 3000 万次字符串比较，白白吃掉几秒。
-    j_of = {c: j for j, c in enumerate(codes)}
-    by_code: dict[str, list[int]] = {}
-    for t, j in zip(ev_t.tolist(), ev_j.tolist()):
-        by_code.setdefault(codes[j], []).append(t)
-
-    for code, days in by_code.items():
-        j = j_of[code]
-        w = W[:, j]
-        dw = dw_all[:, j]
-        raw = raw_by_code.get(code)
-        raw_close = None
-        raw_open = None
-        # 「涨停触发买入」口径下的买入价序列（涨停价）。缺列 → None → 退回收盘价（并留痕）。
-        raw_limit_up = None
-        if raw is not None and "close" in getattr(raw, "columns", []):
-            raw_close = raw["close"]
-        if raw is not None and "open" in getattr(raw, "columns", []):
-            raw_open = raw["open"]
-        if buy_mode == BUY_MODE_LIMIT_TRIGGER and raw_close is not None:
-            try:
-                # ⚠️ 涨停价**必须取唯一权威函数的返回值**（自己再算一遍 = 又一份实现，
-                #    取整口径一旦漂移 → 逐笔明细的成交价与净值的成交价对不上）。
-                prev_c = raw_close.shift(1)
-                thr_j = _limit_pct(code)
-                raw_high = raw["high"] if "high" in getattr(raw, "columns", []) else None
-                raw_low = raw["low"] if "low" in getattr(raw, "columns", []) else None
-                if raw_high is not None and raw_low is not None:
-                    _trig, _px = _limit_trigger_buy(
-                        raw_close.to_numpy(dtype=np.float64),
-                        raw_high.to_numpy(dtype=np.float64),
-                        raw_low.to_numpy(dtype=np.float64),
-                        prev_c.to_numpy(dtype=np.float64),
-                        thr_j)
-                    raw_limit_up = pd.Series(np.asarray(_px, dtype=np.float64),
-                                             index=raw_close.index)
-                else:
-                    raw_limit_up = None
-            except Exception:               # noqa: BLE001 - 取价失败退回收盘价口径
-                raw_limit_up = None
-
-        cur: dict | None = None          # 当前持仓段
-        stock_pnl = 0.0
-        stock_buy_amt = 0.0
-        n_periods = 0
-        n_closed = 0
-
-        def _close(t_close: int | None):
-            """结束当前持仓段，落一条 trade。"""
-            nonlocal cur, stock_pnl, stock_buy_amt, n_periods, n_closed
-            if cur is None:
-                return
-            end_nav = float(nav[t_close - 1] if (t_close is not None and t_close > 0)
-                              else nav[len(nav) - 1])
-            w_end = float(w[t_close]) if t_close is not None else float(w[len(w) - 1])
-            is_open = t_close is None
-            value = 0.0 if (t_close is not None) else w_end * end_nav
-            # ⚠️ 一律 float() 收口：numpy 标量在 json.dumps 时会报
-            #    "Object of type float64 is not JSON serializable"，而这些字段
-            #    要随 HTTP 响应和报告落盘。round() 不会把 np.float64 变成 float。
-            pnl = float(value + cur["sell_amt"] - cur["buy_amt"] - cur["cost"])
-            hold = (len(common) - 1 - cur["open_i"]) if is_open else (t_close - cur["open_i"])
-            rec = {
-                "code": code,
-                "buy_date": common[cur["open_i"]],
-                "buy_notional": round(cur["buy_amt"], 2),
-                "buy_reason": cur["buy_reason"],
-                "buy_meta": cur["buy_meta"],
-                "sell_date": None if is_open else common[t_close],
-                "sell_notional": round(cur["sell_amt"], 2) if not is_open else None,
-                "sell_reason": cur["sell_reason"] if not is_open else None,
-                "sell_meta": cur["sell_meta"] if not is_open else None,
-                "pnl": round(pnl, 2),
-                "ret": (round(pnl / cur["buy_amt"], 4) if cur["buy_amt"] > 0 else None),
-                "cost": round(float(cur["cost"]), 2),
-                "holding_days": int(hold),
-                "open": bool(is_open),
-                "shares": cur["shares"],
-                "buy_price": cur["buy_price"],
-                "sell_price": None if is_open else cur["sell_price"],
-                "feasible": cur["feasible_all"],
-                "blocked_by": cur["blocked_by"],
-            }
-            feas = _feasibility(code, raw, common, cur["buy_days"], cur["sell_days"])
-            rec["feasible"] = feas["feasible"]
-            rec["blocked_by"] = feas["blocked_by"]
-            rec["blocked_counts"] = feas["blocked_counts"]
-            trades.append(rec)
-            n_periods += 1
-            if not is_open:
-                n_closed += 1
-            stock_pnl += pnl
-            stock_buy_amt += cur["buy_amt"]
-            cur = None
-
-        for t in days:
-            d = dw[t]
-            amt = abs(float(amt_all[t, j]))
-            is_buy = d > _EPS
-            # 买入按执行日开盘价（v3）或执行日涨停价（涨停触发口径）；
-            # 卖出按执行日收盘价（默认）或执行日开盘价（sell_mode=open）；
-            # 缺价时退回 close，compute() 已对这种退化计数并告警，
-            # 这里只负责不静默造出一个假价格。
-            if is_buy and buy_mode == BUY_MODE_LIMIT_TRIGGER and raw_limit_up is not None:
-                px_src = raw_limit_up
-            elif (not is_buy) and sell_mode == SELL_MODE_OPEN and raw_open is not None:
-                px_src = raw_open
-            else:
-                px_src = (raw_open if is_buy and raw_open is not None else raw_close)
-            px = None
-            if px_src is not None:
-                try:
-                    r = px_src.reindex(common[t: t + 1])
-                    if len(r):
-                        px = float(r.iloc[0])
-                except Exception:            # noqa: BLE001
-                    px = None
-            # ⚠️ raw 序列在**停牌日**是 NaN。`int(NaN)` 会抛 ValueError 把整次回测带崩，
-            #    而"这天没有价格"本身就是**停牌**的判定依据之一，不能当成 0 或跳过。
-            #    统一在这里把无效价格收敛成 None，由下面的可行性判定去标 blocked_by。
-            if px is not None and not (px == px and px > 0):   # NaN 或 <= 0
-                px = None
-
-            if cur is None:
-                if not is_buy:                # 目标是 0：无持仓可平，跳过
-                    continue
-                cur = {"open_i": t, "buy_amt": 0.0, "sell_amt": 0.0, "cost": 0.0,
-                       "buy_reason": "", "buy_meta": {}, "sell_reason": "", "sell_meta": {},
-                       "shares": 0, "buy_price": px, "sell_price": None,
-                       "feasible_all": True, "blocked_by": None,
-                       "buy_days": [], "sell_days": []}
-
-            if is_buy:
-                cur["buy_amt"] += amt
-                # 与 compute() 的净值口径**逐项对齐**：佣金取 max(金额×费率, 最低佣金)
-                # （替换而非叠加），滑点按双边金额比例，卖出侧另加印花税。
-                cur["cost"] += amt * slippage + (
-                    max(amt * commission, min_commission) if min_commission > 0
-                    else amt * commission)
-                if not cur["buy_reason"]:
-                    # ⚠️ 查表键必须是**信号日**（common[t-1]），不是执行日（common[t]）。
-                    #   理由索引 _TRADE_REASONS 由 base.signal_meta_index 建立，键是
-                    #   **信号发出日**（s.time）；而这里的 t 是**执行日**——
-                    #   compute() 已把目标权重整体右移一格（W[t] = W_sig[t-1]，
-                    #   信号日 t-1 的权重在执行日 t 生效）。
-                    #   旧写法按执行日查 → 整体错位一天：拿到的其实是**次日**才执行的
-                    #   那个信号的理由。实测 YHDNS 12/7 报告里 51390 笔成交中，
-                    #   7540 笔「买入」挂着"跌出目标组合"、3622 笔「卖出」挂着"上穿阈值"
-                    #   —— 买入卖出理由互串，正是这个错位的产物。
-                    #   口径与 base.diff_trades 一致（那边按信号日查），两处显示同一理由。
-                    cur["buy_reason"], cur["buy_meta"] = _TRADE_REASONS.get(
-                        (code, common[t - 1]), ("", {}))
-                if px:
-                    cur["buy_price"] = cur["buy_price"] or px
-                else:
-                    # 无有效原始价 → 这笔无法定价成交（多半是停牌）
-                    cur["feasible_all"] = False
-                    cur["blocked_by"] = cur["blocked_by"] or "no_price"
-                if lot_size > 0 and px:
-                    sh = int(amt / (px * lot_size)) * lot_size
-                    cur["shares"] += sh
-                    if sh <= 0:
-                        cur["feasible_all"] = False
-                        cur["blocked_by"] = cur["blocked_by"] or "lot_size"
-                cur["buy_days"].append(t)
-            else:
-                cur["sell_amt"] += amt
-                cur["cost"] += amt * slippage + amt * stamp_duty + (
-                    max(amt * commission, min_commission) if min_commission > 0
-                    else amt * commission)
-                if px:
-                    cur["sell_price"] = px
-                else:
-                    cur["feasible_all"] = False
-                    cur["blocked_by"] = cur["blocked_by"] or "no_price"
-                if lot_size > 0 and px:
-                    sh = int(amt / (px * lot_size)) * lot_size
-                    if sh <= 0:
-                        cur["feasible_all"] = False
-                        cur["blocked_by"] = cur["blocked_by"] or "lot_size"
-                cur["sell_days"].append(t)
-                if float(w[t]) <= _EPS:
-                    # 卖出来自「调仓日未输出」时索引查不到，用引擎合成的文案——
-                    # 与 base.diff_trades 的口径保持一致，否则同一笔在两处显示不同理由。
-                    # ⚠️ 查表键同样是**信号日**（common[t-1]），与上面买入侧同一口径：
-                    #   执行日 t 生效的目标权重来自信号日 t-1（compute 里 W[t]=W_sig[t-1]），
-                    #   所以「为什么卖」的答案在 t-1 那天发出的信号里。
-                    #   策略显式发「清仓」信号 → 查到它；调仓日未输出该票 → 查不到 →
-                    #   落到 _SELL_BY_ABSENCE 兜底文案（说明是「不在目标组合里」而非
-                    #   某个具体信号）。
-                    cur["sell_reason"], cur["sell_meta"] = _TRADE_REASONS.get(
-                        (code, common[t - 1]), (_SELL_BY_ABSENCE, {}))
-                    _close(t)
-
-        _close(None)                          # 区间结束仍未平 → mark-to-market
-        if n_periods:
-            # 首笔交易摘要：供前端「按股票平铺」表格直接用，避免再异步拉逐笔明细。
-            # 取该 code 买入日最早的一笔；未平仓的笔 sell_date 为空、ret 可能为 None。
-            code_trades = [t for t in trades if t.get("code") == code]
-            first = min(code_trades, key=lambda t: t.get("buy_date") or "") if code_trades else None
-            first_ret = None
-            if first is not None and first.get("ret") is not None:
-                try:
-                    first_ret = round(float(first["ret"]), 4)
-                except (TypeError, ValueError):
-                    first_ret = None
-            per_stock.append({
-                "code": code,
-                "pnl": round(float(stock_pnl), 2),
-                "total_return": (round(float(stock_pnl) / float(stock_buy_amt), 4)
-                                 if stock_buy_amt > 0 else 0.0),
-                "trades": n_periods,
-                "closed": n_closed,
-                "buy_date": first.get("buy_date") if first else "",
-                "sell_date": first.get("sell_date") if first else "",
-                "ret": first_ret,
-                # 首笔买入时的策略因子（如 GRAYP），供前端结果表直接展示
-                "grayp": ((first.get("buy_meta") or {}).get("grayp")
-                          if first else None),
-            })
-        closed_all += n_closed
-
-    per_stock.sort(key=lambda x: x["total_return"], reverse=True)
-    trades.sort(key=lambda x: (x["code"], x["buy_date"]))
-    return trades, per_stock, closed_all
-
-
-# 由 backtest 注入：{(code, date): (reason, meta)}，供逐笔明细挂归因
 def set_trade_reasons(index: dict) -> None:
     """注入 base.signal_meta_index 的产物，让逐笔明细带上 reason / meta。
 

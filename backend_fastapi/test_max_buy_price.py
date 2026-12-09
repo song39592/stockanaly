@@ -67,14 +67,25 @@ class TestMaxBuyPrice(unittest.TestCase):
         self.assertEqual(out["build_failures"][-1]["signal_date"], "2026-01-07")
 
     def test_missing_signal_close_passes_with_count(self):
-        """信号日收盘价缺失 → 判不出来放行，显式计数（不静默）。"""
-        pos, close, raw = _setup([9.0, np.nan, 9.0, 9.0, 9.0])
+        """信号日收盘价缺失 → 判不出来放行，显式计数（不静默）。
+
+        ⚠️ 夹具按**新引擎口径**调整：信号日（2026-01-06）当天**没有行情**
+        （停牌）→ 它的收盘价缺失；而执行日（2026-01-07）有行情、可交易。
+        旧夹具把缺失放在 2026-01-05，那一天本身无 bar → **当日不可交易**，
+        根本走不到「判超限」这一步（连买都不会尝试）。
+        """
+        # 2026-01-02 收盘 9.0 > 8.7 → 执行日 2026-01-05 建仓被拦（1 次）
+        # 2026-01-05 收盘 9.0 > 8.7 → 执行日 2026-01-06 但该日停牌 → 不交易
+        # 2026-01-06 无行情 → 执行日 2026-01-07 的信号日收盘缺失 → 判不出来放行（1 次）
+        pos, close, raw = _setup([9.0, 9.0, np.nan, 9.0, 9.0])
         out = compute({CODE: pos}, {CODE: close}, raw_by_code={CODE: raw},
                       max_buy_price=8.7)
-        # t=1 信号日 t=0=9 元超限 → 拦；t=2 信号日 t=1 缺失 → 判不出来放行并建仓；
-        # t=3/4 已持有不再建仓。所以 1 次拦、1 次判不出来放行。
         self.assertEqual(out["max_buy_price"]["undecidable_passed"], 1)
         self.assertEqual(out["max_buy_price"]["skipped_builds"], 1)
+        # 判不出来放行 → 确实建仓了（执行日 2026-01-07）
+        buys = [t for t in out["trades"] if t.get("buy_date")]
+        self.assertEqual(len(buys), 1)
+        self.assertEqual(buys[0]["buy_date"], "2026-01-07")
 
     def test_disabled_by_default(self):
         """未启用时统计恒为 0，与旧回测完全一致。"""

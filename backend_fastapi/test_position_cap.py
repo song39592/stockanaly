@@ -33,12 +33,26 @@ def _close(prices):
     return pd.Series(prices, index=pd.Index(DATES), dtype=float)
 
 
+def _raw(prices):
+    """raw K 线（open = high = low = close）。
+
+    ⚠️ **新引擎（显式资金+股数）必须有 raw 价才能成交**：成交价取执行日开盘价，
+    没有 raw 就没有成交价 → 当日不成交（并显式告警 `no_raw_price`）。
+    本文件测的是「权重上限是否生效」，与价格路径无关 → open = close 便于手算。
+    """
+    return pd.DataFrame({
+        "open": list(prices), "high": list(prices), "low": list(prices),
+        "close": list(prices), "volume": [1000.0] * len(prices),
+    }, index=pd.Index(DATES))
+
+
 def _compute(positions, closes, **kw):
     """零成本口径（commission/stamp/slippage 全 0）→ 净值可精确断言。"""
     params = dict(initial_capital=100000.0, commission=0.0, stamp_duty=0.0,
                   slippage=0.0, min_commission=0.0)
     params.update(kw)
-    return stats.compute(positions, closes, **params)
+    raw = {code: _raw(series.to_numpy()) for code, series in closes.items()}
+    return stats.compute(positions, closes, raw_by_code=raw, **params)
 
 
 class TestPositionCap(unittest.TestCase):
@@ -57,9 +71,18 @@ class TestPositionCap(unittest.TestCase):
     # ---------- 2. 上限真的压低了权重 ----------
     def test_cap_truncates_weight(self):
         positions = {"AAA": _pos([0.5, 0.5, 0.5])}
-        closes = {"AAA": _close([10.0, 11.0, 11.0])}
+        # ⚠️ 价格路径按新口径手算：信号日 t−1 的权重在执行日 t 生效，
+        #    买入成交价 = **执行日开盘价**（= 本测试的 open = close）。
+        #    故涨幅必须发生在**买入之后**（第 3 天）才吃得到。
+        closes = {"AAA": _close([10.0, 10.0, 11.0])}
         out = _compute(positions, closes, position_cap=0.2)
-        # 0.5 → 0.2：净值 = 100000 * (1 + 0.2 * (11/10-1)) = 102000
+        # 逐日手算（cap 0.2）：
+        #   执行日 2（索引 1）：目标市值 = 0.2 × 100000 = 20000 → 目标股数
+        #       floor(20000 ÷ 10) = 2000 股 → 买入 2000×10 = 20000 → 现金 80000
+        #       收盘 10 → 净值 = 80000 + 2000×10 = 100000
+        #   执行日 3（索引 2）：nav_open = 80000 + 2000×10 = 100000 → 目标仍是
+        #       floor(0.2×100000 ÷ 10) = 2000 股 → 不动仓
+        #       收盘 11 → 净值 = 80000 + 2000×11 = 102000
         self.assertAlmostEqual(out["equity"][-1], 102000.0, places=2)
         self.assertAlmostEqual(out["metrics"]["position_cap"], 0.2, places=6)
         self.assertEqual(out["metrics"]["position_capped_codes"], 1)
@@ -70,9 +93,10 @@ class TestPositionCap(unittest.TestCase):
 
     def test_cap_above_weight_leaves_it_untouched(self):
         positions = {"AAA": _pos([0.05, 0.05, 0.05])}
-        closes = {"AAA": _close([10.0, 11.0, 11.0])}
+        closes = {"AAA": _close([10.0, 10.0, 11.0])}
         out = _compute(positions, closes, position_cap=0.2)
-        # 0.05 不动：净值 = 100000 * (1 + 0.05 * 0.1)
+        # 0.05 不动：目标股数 floor(0.05×100000 ÷ 10) = 500 股 → 买入 5000 元
+        #   现金 95000 → 第 3 天收盘 11 → 净值 = 95000 + 500×11 = 100500
         self.assertAlmostEqual(out["equity"][-1], 100500.0, places=2)
         self.assertEqual(out["metrics"]["position_capped_codes"], 0)
         self.assertEqual(out["metrics"]["position_capped_points"], 0)
@@ -89,9 +113,12 @@ class TestPositionCap(unittest.TestCase):
 
     def test_cap_applies_per_code(self):
         positions = {"AAA": _pos([0.5, 0.5, 0.5]), "BBB": _pos([0.1, 0.1, 0.1])}
-        closes = {"AAA": _close([10.0, 11.0, 11.0]), "BBB": _close([10.0, 10.0, 10.0])}
+        closes = {"AAA": _close([10.0, 10.0, 11.0]), "BBB": _close([10.0, 10.0, 10.0])}
         out = _compute(positions, closes, position_cap=0.2)
         # 只有 AAA 被压低（0.5→0.2），BBB(0.1) 不动
+        #   AAA：floor(0.2×100000 ÷ 10) = 2000 股 → 20000 元
+        #   BBB：floor(0.1×100000 ÷ 10) = 1000 股 → 10000 元 → 现金 70000
+        #   第 3 天收盘：AAA 11 / BBB 10 → 净值 = 70000 + 2000×11 + 1000×10 = 102000
         self.assertEqual(out["metrics"]["position_capped_codes"], 1)
         self.assertEqual(out["metrics"]["position_capped_points"], 3)
         self.assertAlmostEqual(out["equity"][-1], 100000.0 * 1.02, places=2)

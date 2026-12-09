@@ -61,21 +61,18 @@ import logutil
 
 logger = logutil.logger
 
-SCHEMA = "backtest-report/5"        # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日
+SCHEMA = "backtest-report/6"        # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日；6：显式资金+股数口径（per_stock/trades 字段语义与数值口径全变）
 # ⚠️ 报告 schema 与 `metrics.schema_version` 是**两条独立的轴**，别混：
 #   · `metrics.schema_version` = **绩效数字的计算口径**（equity_model / 成交价模型）。
 #     改了它 → 净值/夏普/回撤的数值变 → 旧报告的绩效数字不可与新报告对比，必须 bump。
 #   · `SCHEMA`（本常量）= **报告文件的字段集合与字段语义**。
 #     改了它 → 报告里多了字段、或某字段的含义变了 → 落盘结构变了，bump 它。
-# 上次 bump 的先例：「买入价上限」新增字段（绩效数字口径未变）→ 只 bump SCHEMA（/3→/4），
-# `metrics.schema_version` 保持 3。本次的破产标记修正属于同一类 → 只 bump SCHEMA。
-# ⚠️ 本次**不动** `metrics.schema_version` 的理由（已逐项核对）：
-#   净值曲线、逐笔 pnl、total_return / 夏普 / 回撤 / 换手 **逐位不变**
-#   （`bankrupt_idx` 的截断逻辑一字未改，只并行新增了「净值首次归零」的观察量）；
-#   变的是 `bankrupt` 的**语义**、新增 `bankrupt_truncated*` 两个字段、
-#   以及逐笔理由的**归属日期**（执行日 → 信号日）。
-#   → 旧报告的**绩效数字仍然可比**；但旧报告的 `bankrupt` 字段**语义不同**
-#     （旧 = 「是否触发阈值截断」，新 = 「是否爆仓」），跨版本读这个字段要当心。
+# ⚠️ **本次（/5→/6）两条轴都动了**：
+#   · `metrics.schema_version`：默认档 3/4 → **5**（显式资金+股数口径 → 净值逐位改变）。
+#   · `SCHEMA`：`per_stock` 的 `buy_notional` / `total_return` 与 `trades` 的
+#     `shares` / `buy_price` / `sell_price` **语义与数值口径全变**（股数口径、
+#     成交价为开盘价）→ 跨版本读这些字段不能沿用旧解释。
+#   → 旧报告（v3/v4 权重口径）与新报告**不可直接对比**。
 INDEX_NAME = "index.json"
 MAX_PER_STOCK = 500          # 逐票汇总：降序头部 N + 尾部 N 各取 N 条（**双向**）
 MAX_TRADES = 20000           # 逐笔明细最多记多少笔（超出截断并标注 trades_truncated）
@@ -215,6 +212,12 @@ def _summarize(report: dict) -> dict:
         "bankrupt_truncated": metrics.get("bankrupt_truncated"),
         "bankrupt_day": metrics.get("bankrupt_day"),
         "schema_version": metrics.get("schema_version"),
+        # ---- 现金约束（schema/6 新增）----
+        # ⚠️ 要进索引：现金约束会**削减建仓** → 仓位低于策略设定，
+        #   而光看收益数字看不出「是策略选股差」还是「钱不够只能买一半」。
+        "cash_capped_buys": metrics.get("cash_capped_buys"),
+        "cash_capped_shares": metrics.get("cash_capped_shares"),
+        "cash_blocked_buys": metrics.get("cash_blocked_buys"),
     }
 
 

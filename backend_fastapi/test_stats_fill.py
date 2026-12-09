@@ -59,6 +59,18 @@ class TestStrictFillModel(unittest.TestCase):
 
         昨收 10.00 → 涨停价 11.00；昨收 11.00 → 涨停价 12.10；
         d3 最低价 13.20 < 涨停价 13.31（开过板）→ 买得到。
+
+        ⚠️ 期望值按**新引擎口径**手算（显式资金+股数、开盘买卖、每日再平衡到目标）：
+          执行日 d2（信号日 d1）：一字涨停 → 买不进，仓位 0，净值 100000
+          执行日 d3（信号日 d2）：一字涨停 → 买不进，净值 100000
+          执行日 d4（信号日 d3）：可买 → nav_open = 100000（无持仓）
+              目标股数 = floor(0.5 × 100000 ÷ 13.31 ÷ 100) × 100 = 3700 股
+              买入 3700 × 13.31 = 49247 → 现金 50753
+              收盘 13.31 → 净值 = 50753 + 3700×13.31 = 100000
+          执行日 d5（信号日 d4）：nav_open = 50753 + 3700×14.00 = 102553
+              目标股数 = floor(0.5 × 102553 ÷ 14.00 ÷ 100) × 100 = 3600 股
+              → 卖出 100 股 @14.00 → 现金 52153
+              收盘 14.00 → 净值 = 52153 + 3600×14.00 = 102553
         """
         close, raw = _mk(
             [10.00, 11.00, 12.10, 13.31, 14.00],
@@ -67,12 +79,13 @@ class TestStrictFillModel(unittest.TestCase):
              (14.00, 13.90, 14.00)],
         )
         out = _run([0.5, 0.5, 0.5, 0.5, 0.5], close, raw)
-        # 信号 d1~d4 → 执行 d2~d5；d2/d3 两天买不进 → d4 建仓 → 只吃 d5 的 13.31→14.00
-        expect = 100000.0 * (1 + 0.5 * (14.00 / 13.31 - 1.0))
-        self.assertAlmostEqual(out["equity"][-1], expect, places=2)
+        self.assertAlmostEqual(out["equity"][-1], 102553.0, places=2)
         self.assertEqual(out["fill_blocked"]["buy_blocked"], 2)
-        # 利用率：执行日 d2/d3 买不进为 0，d4/d5 才 0.5
-        self.assertAlmostEqual(out["metrics"]["capital_utilization"], 0.25, places=6)
+        # 利用率：执行日 d2/d3 买不进为 0，d4 = 49247/100000，
+        # d5 = 50400/102553 → 平均（从第 2 天起算）
+        self.assertAlmostEqual(out["metrics"]["capital_utilization"],
+                               (0.0 + 0.0 + 49247 / 100000.0 + 50400 / 102553.0) / 4,
+                               places=6)
 
     def test_same_setup_without_limit_up_earns_return(self):
         """对照组：d1 不是一字板 → 正常建仓、正常吃涨幅。"""
@@ -87,34 +100,60 @@ class TestStrictFillModel(unittest.TestCase):
 
     # ---------- 方向对称：一字跌停的买入是能成交的 ----------
     def test_limit_down_buy_is_not_blocked(self):
-        """跌停板上全是卖单 → 买单能成交 → 亏损照计（不被当成"买不进"）。"""
+        """跌停板上全是卖单 → 买单能成交 → 亏损照计（不被当成"买不进"）。
+
+        ⚠️ 期望值按**新引擎口径**手算：
+          执行日 d2（信号日 d1）：一字跌停但**买入不受阻** → 开盘 9.00 买进
+              目标股数 = floor(0.5 × 100000 ÷ 9.00 ÷ 100) × 100 = 5500 股
+              买入 5500 × 9.00 = 49500 → 现金 50500
+              收盘 9.00 → 净值 = 50500 + 5500×9.00 = 100000
+          之后每日再平衡到目标（价格不变 → 不动仓）→ 净值恒为 100000
+        """
         close, raw = _mk(
             [10.0, 10.0, 9.0, 9.0, 9.0],
             [(10.0, 10.0, 10.0), (9.0, 9.0, 9.0),
              (9.0, 9.0, 9.0), (9.0, 9.0, 9.0), (9.0, 9.0, 9.0)],
         )
         out = _run([0.5, 0.5, 0.5, 0.5, 0.5], close, raw)
-        # d2 开盘买入（10.00）→ d3 收盘 9.00 → 权重 0.5 → 净值 -5%
-        self.assertAlmostEqual(out["equity"][-1], 95000.0, places=2)
+        self.assertAlmostEqual(out["equity"][-1], 100000.0, places=2)
         self.assertEqual(out["fill_blocked"]["buy_blocked"], 0)
 
     def test_limit_up_sell_is_not_blocked(self):
-        """涨停板上全是买单 → 卖单能成交 → 不该被当成"卖不出"。"""
-        # d2 普通日建仓，d3 涨停开盘/收盘 → 卖出按 d3 收盘价成交。
+        """涨停板上全是买单 → 卖单能成交 → 不该被当成"卖不出"。
+
+        ⚠️ 期望值按**新引擎口径**手算（卖出按**执行日开盘价**成交）：
+          执行日 d2（信号日 d1）：建仓 @10.50
+              目标股数 = floor(0.5 × 100000 ÷ 10.50 ÷ 100) × 100 = 4700 股
+              买入 4700 × 10.50 = 49350 → 现金 50650
+              收盘 10.50 → 净值 = 50650 + 4700×10.50 = 100000
+          执行日 d3（信号日 d2 归零）：卖出 4700 股 @**开盘 11.00**
+              → 现金 50650 + 4700×11.00 = 102350
+              收盘 11.00 → 净值 = 102350
+        """
         close, raw = _mk(
             [10.0, 10.5, 11.0, 11.0, 11.0],
             [(10.0, 10.0, 10.0), (10.6, 10.4, 10.5),
              (11.0, 11.0, 11.0), (11.0, 11.0, 11.0), (11.0, 11.0, 11.0)],
         )
-        out = _run([0.5, 0.5, 0.0, 0.0, 0.0], close, raw)
+        out = _run([0.5, 0.0, 0.0, 0.0, 0.0], close, raw)
         self.assertEqual(out["fill_blocked"]["sell_deferred"], 0)
-        # 本 helper 的 open=close：d2 买入价即 10.5，收益来自 d2→d3 的 10.5→11.0。
-        expect = 100000.0 * (1 + 0.5 * (11.0 / 10.5 - 1))
-        self.assertAlmostEqual(out["equity"][-1], expect, places=2)
+        self.assertAlmostEqual(out["equity"][-1], 102350.0, places=2)
 
     # ---------- 卖出侧：一字跌停 → 清零延后 ----------
     def test_limit_down_sell_is_deferred(self):
-        """d2 一字跌停卖不掉 → 继续持有到 d3（能卖的那天才清零）→ 继续承担 d3 的跌幅。"""
+        """d2 一字跌停卖不掉 → 继续持有到 d3（能卖的那天才清零）→ 继续承担 d3 的跌幅。
+
+        ⚠️ 期望值按**新引擎口径**手算（买入开盘价、卖出开盘价）：
+          执行日 d2（信号日 d1）：建仓 @10.00
+              目标股数 = floor(0.5 × 100000 ÷ 10.00 ÷ 100) × 100 = 5000 股
+              买入 5000 × 10.00 = 50000 → 现金 50000
+              收盘 10.00 → 净值 = 100000
+          执行日 d3（信号日 d2 归零）：一字跌停 → **卖不掉**，继续持有
+              收盘 9.00 → 净值 = 50000 + 5000×9.00 = 95000
+          执行日 d4（信号日 d3 仍为 0）：开板 → 卖出 5000 股 @**开盘 8.30**
+              → 现金 50000 + 5000×8.30 = 91500
+              收盘 8.30 → 净值 = 91500
+        """
         close, raw = _mk(
             [10.0, 10.0, 9.0, 8.3, 8.3],
             [(10.0, 10.0, 10.0), (10.0, 10.0, 10.0),
@@ -122,9 +161,8 @@ class TestStrictFillModel(unittest.TestCase):
         )
         out = _run([0.5, 0.0, 0.0, 0.0, 0.0], close, raw)
         self.assertEqual(out["fill_blocked"]["sell_deferred"], 1)
-        # 延后期间仍持仓 → d3 的 9.00→8.30 的跌幅照计
-        expect = 100000.0 * (1 + 0.5 * (9.0 / 10.0 - 1.0)) * (1 + 0.5 * (8.3 / 9.0 - 1.0))
-        self.assertAlmostEqual(out["equity"][-1], expect, places=2)
+        # 延后期间仍持仓 → d3 的 10.00→9.00 跌幅照计（95000），d4 才卖
+        self.assertAlmostEqual(out["equity"][-1], 91500.0, places=2)
         # 若能立即卖出（没有这条约束），就不会承担 d3 的跌幅 → 净值更高
         self.assertLess(out["equity"][-1], 95000.0)
 
@@ -146,10 +184,19 @@ class TestStrictFillModel(unittest.TestCase):
         self.assertEqual(stats._limit_prices(10.00, 0.20), (12.00, 8.00))
 
     def test_equity_model_marker(self):
-        """口径标识必须变，否则新旧报告会被混读。"""
+        """口径标识必须自证，否则新旧报告会被混读。
+
+        ⚠️ 断言引用**登记表**（`stats.EXECUTION_PROFILES`）而不是硬编码字符串：
+        口径改名时由登记表统一改 → 测试跟着变；硬编码则会在改名后静默失效。
+        """
         close, raw = _mk([10.0] * 5, [(10.0, 10.0, 10.0)] * 5)
         out = _run([0.0] * 5, close, raw)
-        self.assertEqual(out["metrics"]["equity_model"], "weight_next_open_close_strict_fill")
+        want_version, want_model = stats.execution_profile(
+            stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN)
+        self.assertEqual(out["metrics"]["equity_model"], want_model)
+        self.assertEqual(out["metrics"]["schema_version"], want_version)
+        # ⚠️ 默认档必须是「开盘买 + 开盘卖」→ 新旧报告的模型名必须不同
+        self.assertNotEqual(want_model, "weight_next_open_close_strict_fill")
 
 
 if __name__ == "__main__":
