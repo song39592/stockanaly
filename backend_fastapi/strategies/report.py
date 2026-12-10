@@ -61,7 +61,7 @@ import logutil
 
 logger = logutil.logger
 
-SCHEMA = "backtest-report/6"        # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日；6：显式资金+股数口径（per_stock/trades 字段语义与数值口径全变）
+SCHEMA = "backtest-report/8"        # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日；6：显式资金+股数口径（per_stock/trades 字段语义与数值口径全变）；7：卖出止盈止损四档/双阈值/cooldown 占位/命中统计；8：止盈/止损独立启用开关与启用侧标记
 # ⚠️ 报告 schema 与 `metrics.schema_version` 是**两条独立的轴**，别混：
 #   · `metrics.schema_version` = **绩效数字的计算口径**（equity_model / 成交价模型）。
 #     改了它 → 净值/夏普/回撤的数值变 → 旧报告的绩效数字不可与新报告对比，必须 bump。
@@ -73,6 +73,16 @@ SCHEMA = "backtest-report/6"        # 2：组合权重口径 + 成本分层 + �
 #     `shares` / `buy_price` / `sell_price` **语义与数值口径全变**（股数口径、
 #     成交价为开盘价）→ 跨版本读这些字段不能沿用旧解释。
 #   → 旧报告（v3/v4 权重口径）与新报告**不可直接对比**。
+#
+# ⚠️ /6 → /7 → /8 **只动字段集合与标记，不动 off 档净值**：
+#   · /7 新增 scope.sell_exit_mode / take_profit_pct / stop_loss_pct /
+#     stopped_out_cooldown 与 sell_exit 命中统计块；
+#   · /8 新增 scope.sell_exit_sides / take_profit_enabled / stop_loss_enabled
+#     与 sell_exit 的同名标记 + active；关闭侧阈值即使非法也不参与校验；
+#   · `metrics.schema_version` 的 off 档仍是 5-8 → **旧报告（SCHEMA /6 且没有
+#     sell_exit_mode 字段）等价于 off**，可与新 off 档报告逐位对比；
+#   · 非 off 档按「档位 × 启用侧」登记独立版本（默认双开 9/10/11 起），
+#     两侧都关也不强平但仍独立标版本 → 不可与 off / 旧报告直接对比。
 INDEX_NAME = "index.json"
 MAX_PER_STOCK = 500          # 逐票汇总：降序头部 N + 尾部 N 各取 N 条（**双向**）
 MAX_TRADES = 20000           # 逐笔明细最多记多少笔（超出截断并标注 trades_truncated）
@@ -137,6 +147,14 @@ def _summarize(report: dict) -> dict:
     strat = report.get("strategy") or {}
     scope = report.get("scope") or {}
     metrics = report.get("metrics") or {}
+    # 旧报告（SCHEMA /7 及更早）没有独立开关字段：非 off 档按「两侧都启用」
+    # 解释，off 档按「两侧都未启用」解释 —— 与当时引擎的实际行为一致。
+    _sell_mode = str(scope.get("sell_exit_mode") or "off")
+    _legacy_side = _sell_mode != "off"
+    _tp_on = scope.get("take_profit_enabled")
+    _sl_on = scope.get("stop_loss_enabled")
+    _tp_on = _legacy_side if _tp_on is None else bool(_tp_on)
+    _sl_on = _legacy_side if _sl_on is None else bool(_sl_on)
     return {
         "file": report.get("file"),
         "generated_at": report.get("generated_at"),
@@ -179,6 +197,18 @@ def _summarize(report: dict) -> dict:
             (report.get("max_buy_price") or {}).get("skipped_builds")),
         "price_undecidable_passed": _num(
             (report.get("max_buy_price") or {}).get("undecidable_passed")),
+        # ---- 卖出止盈止损（schema/7 新增，/8 补独立开关）----
+        # 旧报告没有 sell_exit_mode → 等价于 off；没有侧开关则按当时行为补齐。
+        "sell_exit_mode": _sell_mode,
+        "sell_exit_sides": scope.get("sell_exit_sides")
+                           or ("none" if _sell_mode == "off" else "both"),
+        "take_profit_enabled": _tp_on,
+        "stop_loss_enabled": _sl_on,
+        "take_profit_pct": _num(scope.get("take_profit_pct")),
+        "stop_loss_pct": _num(scope.get("stop_loss_pct")),
+        "stopped_out_cooldown": bool(scope.get("stopped_out_cooldown")),
+        "sell_exit_sold": _num(
+            ((report.get("sell_exit") or {}).get("hits") or {}).get("sold")),
         # ---- 范围口径（剔除明细 + 判定基准日）----
         # 不落这一组，报告就无法自证「这次到底剔了什么」——两份报告看起来
         # 同策略同区间，池子却不同，只能靠猜。
@@ -324,6 +354,10 @@ def build_report(payload: dict) -> dict:
         # 买入价上限（schema/4 新增）：与异动过滤分开归因，答案同样是
         # 「这个上限拦掉了几笔、值多少目标权重」。
         "max_buy_price": payload.get("max_buy_price") or {},
+        # 卖出止盈止损（schema/7 新增，/8 补启用侧标记）：档位/阈值/开关/
+        # cooldown 占位 + 命中统计。旧报告无此块 = off；非 off 档的绩效数字
+        # 与 off 档不可直接对比。
+        "sell_exit": payload.get("sell_exit") or {},
         # 净值序列：留着才能画图 / 算自定义指标，5000 只票的 equity 也就几万个点
         "dates": dates,
         "equity": payload.get("equity"),

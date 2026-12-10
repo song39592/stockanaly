@@ -61,6 +61,15 @@ namespace StockPool
         //   close = 执行日收盘价（备选档；卖出所得当日收盘才到账）
         private ComboBox _stSellMode;
         private static readonly string[] StSellModeKeys = { "open", "close" };
+        // 卖出止盈止损（四档单选；默认 off = 与旧回测逐位一致）。
+        // 阈值是**百分数**（0/5/10…），后端路由层 /100 归一；cooldown 仅占位。
+        // 止盈/止损各有独立启用勾选：关闭的一侧不判触发、不进命中统计。
+        private ComboBox _stSellExitMode;
+        private static readonly string[] StSellExitModeKeys =
+            { "off", "on", "t0_next", "t0_ignore" };
+        private CheckBox _stTakeProfitEnabled, _stStopLossEnabled;
+        private WheelValueBox _stTakeProfitPct, _stStopLossPct;
+        private CheckBox _stStoppedOutCooldown;
         // 买入时滤除异动：四个独立开关，默认全关（不勾 = 与旧回测结果完全一致）。
         // 口径唯一来源在 formulas.abnormal（price/turnover/severe/near），前端只用 key。
         private CheckBox _stAbPrice, _stAbTurnover, _stAbSevere, _stAbNearPrice, _stAbNearSevere;
@@ -676,6 +685,41 @@ private void StRefreshCurStrategy()
             });
             _stSellMode.SelectedIndex = 0;
             AddRow(b, Row(Lbl("卖出价按"), _stSellMode, Lbl("")));
+
+            _stSellExitMode = new ComboBox();
+            _stSellExitMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            _stSellExitMode.FlatStyle = FlatStyle.Flat;
+            _stSellExitMode.Width = 250;
+            _stSellExitMode.Items.AddRange(new string[] {
+                "关闭（不启用，与旧版一致）",
+                "开启（执行日触发，当日卖）",
+                "T0触发隔日动作",
+                "T0触发忽视（只统计）",
+            });
+            _stSellExitMode.SelectedIndex = 0;
+            _stSellExitMode.SelectedIndexChanged += delegate { StSyncSellExitControls(); };
+            _stTakeProfitEnabled = new CheckBox();
+            _stTakeProfitEnabled.Text = "止盈";
+            _stTakeProfitEnabled.Checked = true;
+            _stTakeProfitEnabled.CheckedChanged += delegate { StSyncSellExitControls(); };
+            _stTakeProfitPct = new WheelValueBox(5m, 100m, 5m, 10m);
+            _stTakeProfitPct.Width = 70;
+            _stStopLossEnabled = new CheckBox();
+            _stStopLossEnabled.Text = "止损";
+            _stStopLossEnabled.Checked = true;
+            _stStopLossEnabled.CheckedChanged += delegate { StSyncSellExitControls(); };
+            _stStopLossPct = new WheelValueBox(5m, 100m, 5m, 10m);
+            _stStopLossPct.Width = 70;
+            _stStoppedOutCooldown = new CheckBox();
+            _stStoppedOutCooldown.Text = "抑制买回(占位)";
+            _stStoppedOutCooldown.TabStop = false;
+            AddRow(b, Row(Lbl("止盈止损"), _stSellExitMode,
+                _stTakeProfitEnabled, Lbl("阈值%"), _stTakeProfitPct,
+                _stStopLossEnabled, Lbl("阈值%"), _stStopLossPct, _stStoppedOutCooldown));
+            AddRow(b, Row(Mute(Lbl(
+                "触发按执行日最高/最低价对比持仓成本；日线分不出盘中先后，双触按止损优先。"
+                + "命中只清该票目标，卖出所得当日仍按原再平衡投给其他票。"))));
+            StSyncSellExitControls();
             AddRow(stack, gSell);
 
             StLoadScopePrefs();      // 恢复上次的股票池筛选
@@ -1818,6 +1862,13 @@ private void StRefreshCurStrategy()
                 { "position_cap_pct", StCapPct() },
                 { "position_cap_amount", StCapAmt() },
                 { "limit_open_policy", StLimitOpenPolicy() },
+                // 卖出止盈止损（四档单选）：阈值按百分数传，后端 /100 归一。
+                { "sell_exit_mode", StSellExitMode() },
+                { "take_profit_enabled", StTakeProfitEnabled() },
+                { "stop_loss_enabled", StStopLossEnabled() },
+                { "take_profit_pct", StTakeProfitPct() },
+                { "stop_loss_pct", StStopLossPct() },
+                { "stopped_out_cooldown", StStoppedOutCooldown() },
             };
         }
 
@@ -1915,6 +1966,82 @@ private void StRefreshCurStrategy()
             int i = (_stSellMode == null) ? 0 : _stSellMode.SelectedIndex;
             if (i < 0 || i >= StSellModeKeys.Length) return StSellModeKeys[0];
             return StSellModeKeys[i];
+        }
+
+        /// <summary>止盈止损当前档位（off / on / t0_next / t0_ignore）。</summary>
+        private string StSellExitMode()
+        {
+            int i = (_stSellExitMode == null) ? 0 : _stSellExitMode.SelectedIndex;
+            if (i < 0 || i >= StSellExitModeKeys.Length) return StSellExitModeKeys[0];
+            return StSellExitModeKeys[i];
+        }
+
+        /// <summary>止盈启用开关：off 档一律记为未启用；控件缺失按默认「开」。</summary>
+        private bool StTakeProfitEnabled()
+        {
+            if (StSellExitMode() == "off") return false;
+            return _stTakeProfitEnabled == null || _stTakeProfitEnabled.Checked;
+        }
+
+        /// <summary>止损启用开关：off 档一律记为未启用；控件缺失按默认「开」。</summary>
+        private bool StStopLossEnabled()
+        {
+            if (StSellExitMode() == "off") return false;
+            return _stStopLossEnabled == null || _stStopLossEnabled.Checked;
+        }
+
+        /// <summary>止盈/止损阈值：界面是百分数（5 = 5%），后端 /100 归一。</summary>
+        private double StTakeProfitPct()
+        {
+            return _stTakeProfitPct == null ? 10.0 : (double)_stTakeProfitPct.Value;
+        }
+
+        private double StStopLossPct()
+        {
+            return _stStopLossPct == null ? 10.0 : (double)_stStopLossPct.Value;
+        }
+
+        private bool StStoppedOutCooldown()
+        {
+            // off 档不启用止盈止损 → 残留勾选不算数（报告不能误报「勾了抑制」）
+            if (StSellExitMode() == "off") return false;
+            return _stStoppedOutCooldown != null && _stStoppedOutCooldown.Checked;
+        }
+
+        /// <summary>off 时全部禁用；某一侧未勾选时只禁用该侧阈值，避免「关了却像在生效」。</summary>
+        private void StSyncSellExitControls()
+        {
+            bool modeOn = StSellExitMode() != "off";
+            bool tpOn = modeOn && StTakeProfitEnabled();
+            bool slOn = modeOn && StStopLossEnabled();
+            if (_stTakeProfitEnabled != null) _stTakeProfitEnabled.Enabled = modeOn;
+            if (_stStopLossEnabled != null) _stStopLossEnabled.Enabled = modeOn;
+            if (_stTakeProfitPct != null) _stTakeProfitPct.Enabled = tpOn;
+            if (_stStopLossPct != null) _stStopLossPct.Enabled = slOn;
+            if (_stStoppedOutCooldown != null)
+                _stStoppedOutCooldown.Enabled = modeOn && (tpOn || slOn);
+        }
+
+        /// <summary>结果头部的止盈止损标注；默认 off 不显示（别让默认状态看起来像被限制过）。</summary>
+        private string StSellExitText()
+        {
+            string mode = StSellExitMode();
+            if (mode == "off") return "";
+            string label;
+            if (mode == "on") label = "触发当日卖";
+            else if (mode == "t0_next") label = "T0触发隔日卖";
+            else label = "T0触发忽视";
+            var parts = new List<string>();
+            if (StTakeProfitEnabled())
+                parts.Add("止盈 +" + StTakeProfitPct().ToString("F0") + "%");
+            if (StStopLossEnabled())
+                parts.Add("止损 -" + StStopLossPct().ToString("F0") + "%");
+            string s = " · 止盈止损[" + label;
+            s += parts.Count == 0
+                ? " 两侧均未启用"
+                : " " + string.Join(" ", parts.ToArray());
+            if (StStoppedOutCooldown()) s += " 抑制买回(占位)";
+            return s + "]";
         }
 
         /// <summary>买入时异动过滤的四个开关 → 后端 key 列表（空 = 默认关，不改旧结果）。</summary>
@@ -2306,6 +2433,13 @@ private void StRefreshCurStrategy()
                 // 卖出价口径：open = 执行日开盘价（默认，与后端默认档一致）；
                 // close = 执行日收盘价（备选档；卖出所得当日收盘才到账）。
                 { "sell_mode", StSellMode() },
+                // 卖出止盈止损：四档单选 + 双阈值（百分数）+ cooldown 占位。
+                { "sell_exit_mode", StSellExitMode() },
+                { "take_profit_enabled", StTakeProfitEnabled() },
+                { "stop_loss_enabled", StStopLossEnabled() },
+                { "take_profit_pct", StTakeProfitPct() },
+                { "stop_loss_pct", StStopLossPct() },
+                { "stopped_out_cooldown", StStoppedOutCooldown() },
             };
 
             string start = StDate(_stStart) ?? "起点";
@@ -2318,7 +2452,8 @@ private void StRefreshCurStrategy()
             _stResultHeader.Text = "策略：" + J.StrOr(meta["name"], sid) + " · 范围：" + scope + " "
                 + start + "~" + end + " · 初始 " + (cap / 10000).ToString("F1") + "万 · 佣金 "
                 + J.NumOr(_stComm.Text, 0.0003).ToString("P4").Replace(" ", "")
-                + StCapText() + StLimitOpenText() + StAbnormalText() + StMaxBuyPriceText();
+                + StCapText() + StLimitOpenText() + StAbnormalText() + StMaxBuyPriceText()
+                + StSellExitText();
 
             _stResultStatus.Text = "回测中：" + J.StrOr(meta["name"], sid) + "…（进度见顶部任务区）";
             _stResultStatus.ForeColor = _cSub;
@@ -2766,6 +2901,36 @@ private void StRefreshCurStrategy()
                 int loCanceled = (int)StM(lo, "canceled_builds");
                 if (loCanceled > 0)
                     _stResultStatus.Text += " · 涨停开盘撤单 " + loCanceled + " 次";
+            }
+            // 卖出止盈止损：非 off 档必须把命中/实际卖出数喊出来 —— 只给收益卡片
+            // 看不出「这条规则到底触发了没有」。旧报告没有该字段 → 按 off 跳过。
+            object sxObj;
+            j.TryGetValue("sell_exit", out sxObj);
+            string sxMode = J.StrOr(J.Get(metrics, "sell_exit_mode"), "off");
+            var sx = sxObj as Dictionary<string, object>;
+            if (sx != null && sxMode != "off")
+            {
+                var hits = J.Get(sx, "hits") as Dictionary<string, object>;
+                int tp = hits == null ? 0 : (int)StM(hits, "take_profit");
+                int sl = hits == null ? 0 : (int)StM(hits, "stop_loss");
+                int sold = hits == null ? 0 : (int)StM(hits, "sold");
+                string label = sxMode == "on" ? "触发当日卖"
+                    : (sxMode == "t0_next" ? "T0触发隔日卖" : "T0触发忽视");
+                // 旧报告无侧开关字段 → 按当时的「两侧都启用」解释。
+                bool sxTpOn = Convert.ToBoolean(J.Get(sx, "take_profit_enabled") ?? true);
+                bool sxSlOn = Convert.ToBoolean(J.Get(sx, "stop_loss_enabled") ?? true);
+                string sides = sxTpOn && sxSlOn ? "双阈值"
+                    : (sxTpOn ? "仅止盈" : (sxSlOn ? "仅止损" : "两侧未启用"));
+                _stResultStatus.Text += " · 止盈止损[" + label + " " + sides
+                    + " 命中 " + (tp + sl) + " 卖出 " + sold + " 次";
+                int undec = (int)StM(sx, "undecidable_points");
+                if (undec > 0) _stResultStatus.Text += " 判不出 " + undec;
+                object cooldownObj;
+                sx.TryGetValue("stopped_out_cooldown", out cooldownObj);
+                if (cooldownObj != null && Convert.ToBoolean(cooldownObj)
+                        && !Convert.ToBoolean(J.Get(sx, "cooldown_implemented") ?? false))
+                    _stResultStatus.Text += " 抑制买回未实现";
+                _stResultStatus.Text += "]";
             }
             // 爆仓提示（与「近期回测」区同一份文案，StBankruptNote）：
             // ⚠️ 主结果页把总收益率/夏普/回撤做成卡片摆在最上面，爆仓 run 的

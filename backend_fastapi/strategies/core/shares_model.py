@@ -66,6 +66,9 @@ class Position:
     sold: float = 0.0
     #: 累计成本（佣金 + 印花税 + 滑点，真实元）
     cost: float = 0.0
+    #: 当前持仓对应的买入金额（真实元，卖出按比例扣减、分红扣减、送转不改）
+    #: —— 止盈止损的成本基准；`bought` 是累计值，不能当当前成本用
+    cost_basis: float = 0.0
 
 
 class Ledger:
@@ -94,6 +97,11 @@ class Ledger:
         self.bought = np.zeros(self.n, dtype=np.float64)
         self.sold = np.zeros(self.n, dtype=np.float64)
         self.cost = np.zeros(self.n, dtype=np.float64)
+        # 止盈止损的成本基准：当前持仓对应的买入金额（真实元）。
+        # ⚠️ 与 bought 的区别：bought 是累计买入额（卖出不扣减、送转不调整），
+        #    只用于逐笔归因；cost_basis 随卖出按比例扣减、随现金分红扣减、
+        #    送转股不改总额（股数增加 → 每股成本自然下降）。
+        self.cost_basis = np.zeros(self.n, dtype=np.float64)
 
         # ---- 现金约束的统计（暴露到 metrics，缺了就看不出「买不进去」）----
         #: 因现金不足而**削减**的买入次数（0 = 从未发生）
@@ -115,7 +123,8 @@ class Ledger:
         return Position(shares=int(self.shares[i]),
                         bought=float(self.bought[i]),
                         sold=float(self.sold[i]),
-                        cost=float(self.cost[i]))
+                        cost=float(self.cost[i]),
+                        cost_basis=float(self.cost_basis[i]))
 
     def positions(self) -> dict[str, Position]:
         """全部持仓快照（{code: Position}）—— 逐笔明细用。"""
@@ -139,6 +148,9 @@ class Ledger:
         self.bought[idx] += amount
         self.cost[idx] += cost
         self.cash -= amount + cost
+        # 成本基准只累加成交金额（不含佣金/滑点 → 与 raw 价格同量纲，
+        # 止盈止损按价格比例判定才不会被费率污染）
+        self.cost_basis[idx] += amount
 
     def sell(self, idx: int, shares: int, price: float, cost: float) -> None:
         """卖出成交：加现金、减股数、累加成本。"""
@@ -149,10 +161,21 @@ class Ledger:
         if sold <= 0:
             return
         amount = sold * price
+        # ⚠️ 先按比例扣成本基准（用**卖出前**的股数），再减股数
+        self.cost_basis[i] -= self.cost_basis[i] * (sold / self.shares[i])
         self.shares[i] -= sold
         self.sold[i] += amount
         self.cost[i] += cost
         self.cash += amount - cost
+
+    def cost_price(self, idx: int) -> float:
+        """当前持仓的成本均价（元/股）；无持仓返回 0。
+
+        止盈止损的成本基准 = 这个价 × (1 ± 阈值)。
+        """
+        i = int(idx)
+        sh = int(self.shares[i])
+        return float(self.cost_basis[i]) / sh if sh > 0 else 0.0
 
     # ------------------------------------------------------------------ #
     # 除权（送转股 + 现金分红）
@@ -170,6 +193,8 @@ class Ledger:
         顺序必须是「先按旧股数派现、再加股」→ 下面实现就是这个顺序。
 
         ⚠️ 股数加完可能不再是整手（A 股允许卖出零股，但买入必须整手）→ 保留真实股数。
+        ⚠️ 现金分红会等额降低当前持仓的成本基准（止盈止损按 raw 价比较，
+        分红已落袋 → 不能再算作仍持仓的成本）；送转股只改变股数，不改变基准总额。
 
         返回 (新增股数, 分红金额) —— 供逐笔明细同步（否则明细的股数与账本不一致）。
         """
@@ -181,6 +206,9 @@ class Ledger:
             # 先派现（按送股前的股数）
             dividend = float(self.shares[i]) * float(cash_per_share)
             self.cash += dividend
+            if dividend > 0:
+                # 分红已落袋 → 成本基准等额降低；下限 0，避免异常分红造出负成本
+                self.cost_basis[i] = max(0.0, self.cost_basis[i] - dividend)
         added = 0
         if shares_factor and abs(float(shares_factor) - 1.0) > 1e-12:
             # 再送股/转增：股数增加（可能产生零股，真实世界里允许持有）

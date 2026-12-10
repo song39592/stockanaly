@@ -216,6 +216,12 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                  max_buy_price: float | None = None,
                  buy_mode: str = stats.BUY_MODE_OPEN,
                  sell_mode: str = stats.SELL_MODE_OPEN,
+                 sell_exit_mode: str = stats.SELL_EXIT_OFF,
+                 take_profit_enabled: bool = True,
+                 stop_loss_enabled: bool = True,
+                 take_profit_pct: float = 0.10,
+                 stop_loss_pct: float = 0.10,
+                 stopped_out_cooldown: bool = False,
                  scope_extra: dict | None = None,
                  progress=None) -> dict:
     """执行回测，返回标准化结果字典。异常由路由层转成错误响应。
@@ -360,6 +366,12 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                          max_buy_price=max_buy_price,
                          buy_mode=buy_mode,
                          sell_mode=sell_mode,
+                         sell_exit_mode=sell_exit_mode,
+                         take_profit_enabled=take_profit_enabled,
+                         stop_loss_enabled=stop_loss_enabled,
+                         take_profit_pct=take_profit_pct,
+                         stop_loss_pct=stop_loss_pct,
+                         stopped_out_cooldown=stopped_out_cooldown,
                          ex_dividend_by_code=ex_dividend_by_code)
 
     trades: list[dict] = core.pop("trades", []) or []
@@ -502,11 +514,24 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
             # ⚠️ 成交模型标识的**唯一实现**在 stats.execution_profile：
             #    报告与统计层必须用同一份映射（各写一份 → 报告自证的口径
             #    与实际算出来的数字对不上，两份报告静默错配）。
-            "equity_model": stats.execution_profile(buy_mode, sell_mode)[1],
+            "equity_model": stats.execution_profile(
+                buy_mode, sell_mode, sell_exit_mode,
+                take_profit_enabled, stop_loss_enabled)[1],
             # 买入价口径（open = 隔日开盘买；limit_trigger = 隔日涨停触发买，诊断档位）
             "buy_mode": buy_mode,
             # 卖出价口径（open = 执行日开盘价 = 默认；close = 执行日收盘价 = 备选档）
             "sell_mode": sell_mode,
+            # 卖出止盈止损：off = 旧口径（旧报告缺字段时按 off 处理）；
+            # 阈值为归一化小数（0.10 = 10%），cooldown 仅占位、引擎未实现抑制。
+            # 启用侧单独落盘：报告要能自证「这一侧真的参与判定」。
+            "sell_exit_mode": sell_exit_mode,
+            "sell_exit_sides": stats.resolve_sell_exit_sides(
+                take_profit_enabled, stop_loss_enabled),
+            "take_profit_enabled": bool(take_profit_enabled),
+            "stop_loss_enabled": bool(stop_loss_enabled),
+            "take_profit_pct": float(take_profit_pct),
+            "stop_loss_pct": float(stop_loss_pct),
+            "stopped_out_cooldown": bool(stopped_out_cooldown),
             "per_stock_truncated": trunc_info,
             "feasibility": feas,
             "position_cap": position_cap,   # 生效的单股仓位上限（None=不限）
@@ -542,6 +567,8 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
         "abnormal": core.get("abnormal") or {},
         # 买入价上限命中统计（与异动/一字板分开归因）；未启用时 limit=None、计数全 0
         "max_buy_price": core.get("max_buy_price") or {},
+        # 卖出止盈止损命中统计（off 档计数全 0）；与 metrics / flags 同源。
+        "sell_exit": core.get("sell_exit") or {},
         "data_errors": errors[:_MAX_DATA_ERRORS],
     }
 
@@ -1502,6 +1529,12 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
                max_buy_price: float | None = None,
                buy_mode: str = stats.BUY_MODE_OPEN,
                sell_mode: str = stats.SELL_MODE_OPEN,
+               sell_exit_mode: str = stats.SELL_EXIT_OFF,
+               take_profit_enabled: bool = True,
+               stop_loss_enabled: bool = True,
+               take_profit_pct: float = 0.10,
+               stop_loss_pct: float = 0.10,
+               stopped_out_cooldown: bool = False,
                codes_resolver=None) -> dict:
     """启动一次后台回测并**立即返回**；已有任务在跑时返回 ok=false（不排队）。
 
@@ -1602,6 +1635,12 @@ def start_task(strategy_id: str, params: dict | None, codes: list[str],
                                    max_buy_price=max_buy_price,
                                    buy_mode=buy_mode,
                                    sell_mode=sell_mode,
+                                   sell_exit_mode=sell_exit_mode,
+                                   take_profit_enabled=take_profit_enabled,
+                                   stop_loss_enabled=stop_loss_enabled,
+                                   take_profit_pct=take_profit_pct,
+                                   stop_loss_pct=stop_loss_pct,
+                                   stopped_out_cooldown=stopped_out_cooldown,
                                    scope_extra=scope_extra,
                                    progress=_prog)
             except base.Cancelled:
