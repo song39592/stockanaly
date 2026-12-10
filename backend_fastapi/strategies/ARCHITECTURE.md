@@ -494,6 +494,41 @@ class Signal:
   旧报告的绩效数字仍可比）；变的是**报告字段集合与语义** → bump 报告 `SCHEMA`（`/4`→`/5`）。
   ⚠️ 两条版本轴别混：`metrics.schema_version` 管绩效数字口径，`report.py::SCHEMA` 管报告结构。
 
+**卖出止盈止损（v8）**：`stats.compute(sell_exit_mode=..., take_profit_enabled=..., stop_loss_enabled=..., take_profit_pct=..., stop_loss_pct=..., stopped_out_cooldown=...)`。四档仍单选；止盈/止损各有独立启用开关（默认两侧都开，旧请求只传档位时行为不变）。
+
+| 档位 | 语义 | `metrics.schema_version`（默认买/卖组合，两侧都开） |
+|---|---|---|
+| `off` | 不启用；旧路径逐位不变，忽略开关与阈值 | 保持 5-8 |
+| `on` | 执行日触发 → 当日强平 | 9 |
+| `t0_next` | 执行日触发 → 下一执行日强平 | 10 |
+| `t0_ignore` | 执行日触发 → 只统计、不改仓位 | 11 |
+
+- **独立开关**：关闭的一侧不判触发、不进命中统计，其阈值非法也不校验；只校验
+  启用侧阈值（有限且 >0）。两侧都关时非 off 档不产生任何强制卖出（净值与 off
+  一致），但仍独立标版本并落 `flags.sell_exit_no_side`，用于区分「勾了档位但两侧
+  都关」与「直接关闭」。`off` 档忽略两个开关，按未启用记录。
+- **触发口径**：执行日**未复权 high/low** 对当前持仓成本均价：
+  `high ≥ cost×(1+tp)` 止盈、`low ≤ cost×(1−sl)` 止损。阈值为归一化小数
+  （路由层把页面百分数 /100）。日线无盘中先后 → 同日双触按**止损优先**；
+  有持仓但 high/low 缺失 → 计「判不出来」，不当没触发。
+- **成本基准**：唯一实现在 `shares_model.Ledger.cost_basis`，与累计额 `bought`
+  分开：买入累加（不含费用/滑点，保持 raw 价量纲）、卖出按比例扣减、
+  现金分红等额扣减、送转股不改总额（股数增加 → 每股成本自然下降）。
+- **执行方式**：命中只把该票 `target[j]=0` → 复用既有卖出通道（整手 / 一字跌停
+  顺延 / `sell_mode` 定价 / 成本 / 逐笔 / `sell_reason` 全部一致），
+  **不新建卖出路径**。卖出所得当日仍按原再平衡投给其他票（不冻结资金、
+  不抑制买回）。`stopped_out_cooldown` 仅占位：落盘报告自证，
+  `sell_exit.cooldown_implemented=false`，true/false 净值完全相同。
+- **版本**：`EXECUTION_PROFILES` 扩成四元组 `(buy_mode, sell_mode, sell_exit_mode,
+  sell_exit_sides)`，侧 key 由 `resolve_sell_exit_sides()` 唯一生成：off 沿用
+  5-8；默认组合两侧都开为 9/10/11，仅止盈 21/22/23、仅止损 24/25/26、
+  两侧都关 27/28/29（其余成交价组合另有编号，不复用）。`t0_ignore` 不改变
+  成交但按四档单选独立标记。报告 `SCHEMA` `/6`→`/7`→`/8` 只因字段集合增加；
+  旧报告无 `sell_exit_mode` 字段 = off，无侧开关字段则按当时两侧都启用解释。
+- **已知近似**：执行日 high/low 判触发、`sell_mode=open` 按开盘价成交，
+  等于用盘中信息在开盘成交 → flags 必须显式声明，不可当成触发价精确成交。
+  `sell_mode=close` 只是另一种近似（把溢价吐回），两档都要靠对照实验判断。
+
 **可行性汇总指标**（必报，与 `equity` 并列）：
 
 ```

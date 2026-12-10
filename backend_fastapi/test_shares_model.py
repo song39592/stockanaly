@@ -7,6 +7,7 @@
   3. 买入按整手、卖出可零股（A 股规则）
   4. 现金约束：按比例削减，且不超出现金
   5. 除权：送转股加股、现金分红到账、**净值不跳变**
+  6. 止盈止损成本基准：买入累加、卖出按比例扣减、现金分红扣减、送转不改总额
 
 ⚠️ **接口是数组版**（持仓按**列下标**索引，codes 保留下标→代码的映射）：
 全市场 5559 只 × 数百天规模下，dict 记账会退到分钟级 → 数组化是必需的性能选择。
@@ -178,6 +179,66 @@ class TestExDividend(unittest.TestCase):
         self.assertAlmostEqual(dividend, 0.0, places=6)
         self.assertEqual(led.position("000001").shares, 0)
         self.assertAlmostEqual(led.cash, 1000.0, places=6)
+
+
+class TestCostBasis(unittest.TestCase):
+    """止盈止损的成本基准：当前持仓对应的买入金额（真实元）。
+
+    `bought` 是累计买入额，卖出不扣减 → 不能当当前成本用；
+    `cost_basis` 随卖出按比例扣减、随现金分红扣减、送转股不改总额。
+    """
+
+    def test_cost_price_is_zero_without_position(self):
+        led = Ledger(codes=["000001"], initial_capital=100000.0, lot_size=100)
+        self.assertEqual(led.cost_price(0), 0.0)
+        self.assertAlmostEqual(led.position("000001").cost_basis, 0.0, places=6)
+
+    def test_buy_increases_basis_and_sell_reduces_it_proportionally(self):
+        led = Ledger(codes=["000001"], initial_capital=100000.0, lot_size=100)
+        # 两次买入：1000×10 + 500×12 = 16000，共 1500 股 → 均价 16000/1500
+        led.buy(0, 1000, 10.0, cost=30.0)
+        led.buy(0, 500, 12.0, cost=30.0)
+        self.assertAlmostEqual(led.position("000001").cost_basis, 16000.0, places=6)
+        avg = 16000.0 / 1500.0
+        self.assertAlmostEqual(led.cost_price(0), avg, places=6)
+
+        # 卖出 600 股（占 40%）→ 基准扣 40% = 6400，剩 9600 / 900 股，均价不变
+        led.sell(0, 600, 14.0, cost=30.0)
+        self.assertEqual(led.position("000001").shares, 900)
+        self.assertAlmostEqual(led.position("000001").cost_basis, 9600.0, places=6)
+        self.assertAlmostEqual(led.cost_price(0), avg, places=6)
+
+        # 清仓 → 基准归零；此后再查成本价仍是 0
+        led.sell(0, 900, 14.0, cost=30.0)
+        self.assertEqual(led.position("000001").shares, 0)
+        self.assertAlmostEqual(led.position("000001").cost_basis, 0.0, places=6)
+        self.assertEqual(led.cost_price(0), 0.0)
+
+    def test_cash_dividend_reduces_basis(self):
+        led = Ledger(codes=["000001"], initial_capital=100000.0, lot_size=100)
+        led.buy(0, 1000, 10.0, cost=0.0)
+        led.apply_ex_dividend(0, shares_factor=1.0, cash_per_share=0.3)
+        # 每股派 0.3 × 1000 股 = 300 元已到账 → 基准从 10000 降到 9700
+        self.assertAlmostEqual(led.position("000001").cost_basis, 9700.0, places=6)
+        self.assertAlmostEqual(led.cost_price(0), 9.7, places=6)
+
+    def test_bonus_shares_keep_total_basis(self):
+        led = Ledger(codes=["000001"], initial_capital=100000.0, lot_size=100)
+        led.buy(0, 1000, 10.0, cost=0.0)
+        led.apply_ex_dividend(0, shares_factor=1.5, cash_per_share=0.0)
+        # 10 送 5：股数 1000 → 1500，基准仍是 10000 → 每股成本自然降到 10000/1500
+        self.assertEqual(led.position("000001").shares, 1500)
+        self.assertAlmostEqual(led.position("000001").cost_basis, 10000.0, places=6)
+        self.assertAlmostEqual(led.cost_price(0), 10000.0 / 1500.0, places=6)
+
+    def test_cash_dividend_and_bonus_shares_together(self):
+        led = Ledger(codes=["000001"], initial_capital=100000.0, lot_size=100)
+        led.buy(0, 1000, 10.0, cost=0.0)
+        led.apply_ex_dividend(0, shares_factor=1.3, cash_per_share=0.3)
+        # 先按旧股数派现 300（基准 10000 → 9700），再送转至 1300 股
+        self.assertEqual(led.position("000001").shares, 1300)
+        self.assertAlmostEqual(led.position("000001").cost_basis, 9700.0, places=6)
+        self.assertAlmostEqual(led.cost_price(0), 9700.0 / 1300.0, places=6)
 
 
 if __name__ == "__main__":

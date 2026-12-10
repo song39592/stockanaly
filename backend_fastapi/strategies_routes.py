@@ -166,6 +166,17 @@ class BacktestRequest(BaseModel):
     # open  = 执行日开盘价（信号发出后的隔日开盘价）
     # ⚠️ 与 buy_mode 正交；每个组合都是独立的绩效口径 → 报告靠 sell_mode 自证。
     sell_mode: Optional[str] = None
+    # ---- 卖出止盈止损（四档单选，默认 off = 与旧回测逐位一致）----
+    # off / on / t0_next / t0_ignore；阈值是**百分数**（5/10/15…），路由层 /100 后
+    # 再交给引擎。off 档忽略阈值与 cooldown（旧请求不传这些字段 = off）。
+    # 两个启用开关默认 True：旧请求只传档位时保持原「双阈值都启用」行为；
+    # 关闭的一侧不判触发、不进命中统计，其阈值即使非法也不阻断回测。
+    sell_exit_mode: Optional[str] = None
+    take_profit_enabled: bool = True
+    stop_loss_enabled: bool = True
+    take_profit_pct: Optional[float] = None
+    stop_loss_pct: Optional[float] = None
+    stopped_out_cooldown: bool = False
     # 单日策略的**目标执行日**（YYYY-MM-DD）。不给则按收盘前后自动选：
     # 收盘前=今天、收盘后=下一交易日。仅 /recommend 使用，回测忽略。
     target_date: Optional[str] = None
@@ -253,6 +264,64 @@ def _resolve_sell_mode(value: str | None) -> str:
     return v
 
 
+def _resolve_sell_exit(value: str | None, take_profit_on: bool,
+                       stop_loss_on: bool, take_profit: float | None,
+                       stop_loss: float | None, cooldown: bool):
+    """卖出止盈止损四档 + 两侧独立开关 + 双阈值 + cooldown 占位。
+
+    返回 `(mode, take_profit_enabled, stop_loss_enabled, tp, sl, cooldown)`，
+    其中 tp/sl 是**归一化小数**（0.10 = 10%）。
+
+    ⚠️ 阈值**只在这里除以 100**：引擎收归一化小数，前端/接口收百分数
+    （5/10/15…）。两处各转一次 = 数字差 100 倍。
+    ⚠️ off 是缺省档：旧请求不带这些字段 → 逐位走老路径，两个开关都记 False。
+    ⚠️ 只校验**启用侧**阈值；关闭侧残留的旧值（含非法值）不能阻断回测。
+    """
+    if value is None or str(value).strip() == "":
+        mode = stats.SELL_EXIT_OFF
+    else:
+        v = str(value).strip().lower()
+        aliases = {
+            "关闭": stats.SELL_EXIT_OFF,
+            "开启": stats.SELL_EXIT_ON,
+            "t0触发隔日动作": stats.SELL_EXIT_NEXT,
+            "t0触发忽视": stats.SELL_EXIT_IGNORE,
+        }
+        v = aliases.get(v, v)
+        if v not in stats.SELL_EXIT_MODES:
+            raise ValueError("卖出止盈止损档位只能取 "
+                             + "/".join(stats.SELL_EXIT_MODES) + f"，收到 {value}")
+        mode = v
+
+    if mode == stats.SELL_EXIT_OFF:
+        tp_on = sl_on = False
+    else:
+        # 默认 True：旧请求只传档位时仍是「双阈值都启用」。
+        tp_on = True if take_profit_on is None else bool(take_profit_on)
+        sl_on = True if stop_loss_on is None else bool(stop_loss_on)
+
+    def _fraction(raw, name: str, default: float, *, strict: bool) -> float:
+        if raw is None:
+            return float(default)
+        try:
+            pct = float(raw)
+        except (TypeError, ValueError):
+            if strict:
+                raise ValueError(f"{name} 必须是数字百分数（5 = 5%）") from None
+            return float(default)
+        if not math.isfinite(pct) or not (0 < pct <= 100):
+            if strict:
+                raise ValueError(f"{name} 必须在 0~100 之间（5 = 5%）")
+            return float(default)
+        if strict and abs(pct / 5.0 - round(pct / 5.0)) > 1e-9:
+            raise ValueError(f"{name} 按 5% 步进设置，收到 {pct}")
+        return pct / 100.0
+
+    tp = _fraction(take_profit, "止盈阈值", 0.10, strict=tp_on)
+    sl = _fraction(stop_loss, "止损阈值", 0.10, strict=sl_on)
+    return mode, tp_on, sl_on, tp, sl, bool(cooldown)
+
+
 def _resolve_position_cap(pct: float | None, amount: float | None,
                          initial_capital: float) -> float | None:
     """单股仓位上限：占比 与 金额 两个入口，**取更严的那个**；都没给 = 不限（None）。
@@ -284,6 +353,10 @@ def _resolve_position_cap(pct: float | None, amount: float | None,
 @_guard(code=_CODE_ERR)
 def do_backtest(req: BacktestRequest):
     codes, scope_extra = _resolve_codes(req)
+    (sell_exit_mode, take_profit_enabled, stop_loss_enabled,
+     take_profit_pct, stop_loss_pct, stopped_out_cooldown) = _resolve_sell_exit(
+        req.sell_exit_mode, req.take_profit_enabled, req.stop_loss_enabled,
+        req.take_profit_pct, req.stop_loss_pct, req.stopped_out_cooldown)
     # window 交给编排层处理（取数会额外向前预热，只统计最近 N 日）
     result = backtest.run_backtest(
         req.strategy_id, req.params, codes, req.start, req.end,
@@ -300,6 +373,12 @@ def do_backtest(req: BacktestRequest):
         max_buy_price=_resolve_max_buy_price(req.max_buy_price),
         buy_mode=_resolve_buy_mode(req.buy_mode),
         sell_mode=_resolve_sell_mode(req.sell_mode),
+        sell_exit_mode=sell_exit_mode,
+        take_profit_enabled=take_profit_enabled,
+        stop_loss_enabled=stop_loss_enabled,
+        take_profit_pct=take_profit_pct,
+        stop_loss_pct=stop_loss_pct,
+        stopped_out_cooldown=stopped_out_cooldown,
         scope_extra=scope_extra,
     )
     # 回测跑完**自动落盘一份报告**（策略 + 覆盖范围 + 指标 + 逐票汇总），
@@ -335,6 +414,10 @@ def do_backtest_start(req: BacktestRequest):
         # 返回 (codes, detail)：编排层把 detail 写进 scope，报告才带剔除明细
         return codes, extra
 
+    (sell_exit_mode, take_profit_enabled, stop_loss_enabled,
+     take_profit_pct, stop_loss_pct, stopped_out_cooldown) = _resolve_sell_exit(
+        req.sell_exit_mode, req.take_profit_enabled, req.stop_loss_enabled,
+        req.take_profit_pct, req.stop_loss_pct, req.stopped_out_cooldown)
     out = backtest.start_task(
         req.strategy_id, req.params, [], req.start, req.end,
         initial_capital=req.initial_capital, commission=req.commission,
@@ -350,6 +433,12 @@ def do_backtest_start(req: BacktestRequest):
         max_buy_price=_resolve_max_buy_price(req.max_buy_price),
         buy_mode=_resolve_buy_mode(req.buy_mode),
         sell_mode=_resolve_sell_mode(req.sell_mode),
+        sell_exit_mode=sell_exit_mode,
+        take_profit_enabled=take_profit_enabled,
+        stop_loss_enabled=stop_loss_enabled,
+        take_profit_pct=take_profit_pct,
+        stop_loss_pct=stop_loss_pct,
+        stopped_out_cooldown=stopped_out_cooldown,
         codes_resolver=_resolve_codes_lazy,
     )
     if not out.get("ok"):

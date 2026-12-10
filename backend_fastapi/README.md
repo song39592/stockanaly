@@ -246,6 +246,49 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                        `metrics.sell_mode` / `metrics.equity_model` +
                                        `metrics.schema_version` 自证（四种组合各自一个
                                        版本号，见 stats.EXECUTION_PROFILES）。
+                                       scope.sell_exit_mode + **sell_exit** =
+                                       卖出止盈止损（四档单选，请求体可选，默认 `off`
+                                       = 与旧回测逐位一致）：
+                                       off        不启用；
+                                       on         执行日 high/low 触及阈值 → 当日按
+                                                  sell_mode 强平；
+                                       t0_next    执行日触发 → 下一执行日强平；
+                                       t0_ignore  执行日触发 → 只统计、不改仓位。
+                                       请求体 `take_profit_enabled` /
+                                       `stop_loss_enabled` 是**独立启用开关**（默认
+                                       true，旧请求只传档位时仍是两侧都启用）；关闭的
+                                       一侧不判触发、不进命中统计，其阈值即使非法也
+                                       不校验。两侧都关时非 off 档**不产生强制卖出**
+                                       （净值与 off 一致），但仍按独立口径标记版本，
+                                       用于区分「勾了档位但两侧都关」与「直接关闭」。
+                                       `take_profit_pct` / `stop_loss_pct` 是**百分数**
+                                       （按 5% 步进，如 10 = 10%），路由层 /100 归一后
+                                       交给引擎；**启用侧**必须有限且 >0。
+                                       `stopped_out_cooldown` 是**参数占位**：落盘报告
+                                       自证，引擎**不实现任何买回抑制**（true/false
+                                       成交与净值完全相同，报告里 `cooldown_implemented=false`）。
+                                       ⚠️ 触发用**执行日未复权 high/low** 对比当前持仓
+                                       成本均价（成本随卖出按比例扣减、现金分红扣减、
+                                       送转股不改总额）；日线分不出盘中触及时刻，
+                                       「触及即按 sell_mode 成交」是**已知近似**，
+                                       必须用 flags 显式声明。
+                                       ⚠️ 同日双触按**止损优先**（日线无先后），
+                                       有持仓但 high/low 缺失 → 计为「判不出来」，
+                                       不当没触发。命中只把该票 target 置 0 → 走既有
+                                       卖出通道（整手 / 一字跌停顺延 / 成本 / 逐笔全部
+                                       照旧）；卖出所得**当日仍按原再平衡投给其他票**，
+                                       不冻结、不抑制买回。
+                                       `sell_exit.hits` 给止盈/止损命中、实际卖出、
+                                       一字跌停卖不出、t0_ignore 仅统计、`undecidable_points`
+                                       判不出来次数；`sell_exit.sides` / `active` 与
+                                       `metrics.sell_exit_sides` 自证本侧是否启用。
+                                       ⚠️ off 档保持 `metrics.schema_version` 5-8；
+                                       默认组合 on/t0_next/t0_ignore 为 **9/10/11**
+                                       （其余成交价组合 12-20，见 EXECUTION_PROFILES）；
+                                       单侧启用/两侧都关另有独立编号，不复用。
+                                       不可与 off / 旧报告直接对比。**旧报告（SCHEMA /6
+                                       且无 sell_exit_mode 字段）等价于 off，仍可比**；
+                                       报告 SCHEMA 从 /6 升到 /8 仅因字段集合增加。
 POST /api/strategies/recommend          → 启动「单日策略」异步任务（目标执行日 → 信号日
                                         由后端反推；date-context 给默认执行日 / 数据状态）
 GET  /api/strategies/recommend/result   → 三档 buy/sell/hold + 两张完整持仓表：

@@ -8,8 +8,8 @@ enabled: true
 
 > 只管「读已落盘报告」。要跑实验见 `data-analysis.md`。
 > 展开细节与佐例 → `docs/backtest-credibility.md` §七。
-> ⚠️ **JWZZ 族旧口径结论已作废归档**（`docs/archive/jwzz-*`）→ **勿引用其数字**；
-> 新结论落 `docs/jwzz-*.md`（现无）。
+> ⚠️ **JWZZ 旧口径结论已作废**（`docs/archive/jwzz-*`）→ 勿引用其数字；
+> 新结论落 `docs/jwzz-*.md`（现仅 cross）。
 
 ## 一、任务边界
 
@@ -57,7 +57,7 @@ enabled: true
 - 多开关按 `feasibility.build_failures.reason` 分组各算各的；前置条件不成立写「本组该条件未生效」，
   不要求补跑。
 - 下结论前主动找反面证据；找不到也写「已查过 X 方向，未见反证」。
-- 结论落文档：JWZZ → `docs/jwzz-<策略>.md`（**现无**，待重跑新建）；方法论 →
+- 结论落文档：JWZZ → `docs/jwzz-<策略>.md`（现仅 cross）；方法论 →
   `docs/backtest-credibility.md`；字段变更 → `docs/changelog.md`。同一数字只在一处维护。
 - 三档措辞：已验证 / 观察 / 推测；标注报告名、口径版本、样本量、分析日期。
 - 结尾给下一步：调参数 / 换策略 / 接受现状 / 补证据（补跑给全参数）。

@@ -136,6 +136,24 @@ BUY_MODE_OPEN = "open"
 BUY_MODE_LIMIT_TRIGGER = "limit_trigger"
 BUY_MODES = (BUY_MODE_OPEN, BUY_MODE_LIMIT_TRIGGER)
 
+# 🆕 卖出止盈止损四档（2026-12-10 加；**四档单选**，默认 off）
+#
+# 触发判定统一用**执行日**未复权 high/low 对比当前持仓的成本均价
+# （用户 2026-12-10 选「执行日盘中最高/最低价」）。日线分不出盘中触及时刻
+# → 「触及即卖」是已知近似，报告必须显式声明。
+SELL_EXIT_OFF = "off"
+SELL_EXIT_ON = "on"                # 执行日触发 → 当日按 sell_mode 强平
+SELL_EXIT_NEXT = "t0_next"         # 执行日触发 → 下一执行日强平
+SELL_EXIT_IGNORE = "t0_ignore"     # 执行日触发 → 只留痕，不改仓位
+SELL_EXIT_MODES = (SELL_EXIT_OFF, SELL_EXIT_ON,
+                   SELL_EXIT_NEXT, SELL_EXIT_IGNORE)
+SELL_EXIT_LABELS = {
+    SELL_EXIT_OFF: "关闭（不启用止盈止损）",
+    SELL_EXIT_ON: "开启（执行日触发，当日卖出）",
+    SELL_EXIT_NEXT: "T0触发隔日动作（执行日触发，下一执行日卖出）",
+    SELL_EXIT_IGNORE: "T0触发忽视（执行日触发，只统计不卖出）",
+}
+
 # 🆕 诊断口径：**隔日涨停触发买入**（2026-12-08 加；**默认不启用**）
 #
 # 语义：信号在 day1 收盘算出 → day1 收盘后挂「涨停价」条件单 → day2 盘中触及涨停价
@@ -151,28 +169,112 @@ BUY_MODES = (BUY_MODE_OPEN, BUY_MODE_LIMIT_TRIGGER)
 # 一字板 / 策略撤单 / 异动过滤 / max_buy_price 等既有约束**全部照旧生效**，
 # 本档位只改「买入价从开盘价换成涨停价」+「没触发就不建仓」。
 
-#: (buy_mode, sell_mode) → (schema_version, equity_model) —— **唯一登记表**。
-#: ⚠️ 每加一个成交口径组合，必须在这里登记**新的 schema_version**（不复用）。
-EXECUTION_PROFILES = {
-    # 默认档：开盘买 + 开盘卖（显式资金+股数、每日再平衡到目标）
-    (BUY_MODE_OPEN, SELL_MODE_OPEN): (5, "shares_cash_next_open_open_strict_fill"),
-    # 备选档：开盘买 + 收盘卖
-    (BUY_MODE_OPEN, SELL_MODE_CLOSE): (6, "shares_cash_next_open_close_strict_fill"),
-    # 诊断档：涨停触发买（卖出价各自独立）
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN): (7, "shares_cash_next_limit_trigger_open_strict_fill"),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE): (8, "shares_cash_next_limit_trigger_close_strict_fill"),
+#: 基础成交价模型名（off 档沿用；非 off 档加档位与启用侧后缀）。
+_MODEL_OPEN_OPEN = "shares_cash_next_open_open_strict_fill"
+_MODEL_OPEN_CLOSE = "shares_cash_next_open_close_strict_fill"
+_MODEL_TRIGGER_OPEN = "shares_cash_next_limit_trigger_open_strict_fill"
+_MODEL_TRIGGER_CLOSE = "shares_cash_next_limit_trigger_close_strict_fill"
+
+#: 止盈/止损**独立开关**组合（登记表的第 4 维）。both = 两侧都启用（原行为）。
+_EXIT_SIDE_FLAGS = (
+    ("both", True, True),
+    ("take_profit", True, False),
+    ("stop_loss", False, True),
+    ("none", False, False),
+)
+SELL_EXIT_SIDES = tuple(x[0] for x in _EXIT_SIDE_FLAGS)
+_SIDE_MODEL_SUFFIX = {
+    "both": "",                       # 保持 9/10/11 的原模型名，旧断言不失效
+    "take_profit": "_take_profit_only",
+    "stop_loss": "_stop_loss_only",
+    "none": "_no_side",
 }
+
+
+def _exit_model(base: str, mode: str, side: str = "both") -> str:
+    """非 off 档的执行模型名：基础价模型 + 档位 + 启用侧后缀。"""
+    if mode == SELL_EXIT_OFF:
+        return base
+    return f"{base}_sell_exit_{mode}{_SIDE_MODEL_SUFFIX[side]}"
+
+
+def resolve_sell_exit_sides(take_profit_enabled: bool,
+                            stop_loss_enabled: bool) -> str:
+    """两个布尔开关 → 登记表/报告使用的启用侧 key（跨模块共用同一份口径）。"""
+    for side, tp, sl in _EXIT_SIDE_FLAGS:
+        if bool(take_profit_enabled) == tp and bool(stop_loss_enabled) == sl:
+            return side
+    raise AssertionError("unreachable side combination")  # pragma: no cover
+
+
+def _side_version(base_version: int, buy_mode: str, sell_mode: str, side: str) -> int:
+    """启用侧不同 → 触发条件与净值不同 → 分配独立版本号（不复用 5-20）。
+
+    默认买/卖组合的原档位版本是 9/10/11：侧开关版本 21-29；
+    其余成交价组合原档位 12-20：侧开关版本 30-56。
+    """
+    if side == "both":
+        return base_version
+    default_pair = (buy_mode == BUY_MODE_OPEN and sell_mode == SELL_MODE_OPEN)
+    offsets = ({"take_profit": 12, "stop_loss": 15, "none": 18} if default_pair
+               else {"take_profit": 18, "stop_loss": 27, "none": 36})
+    return base_version + offsets[side]
+
+
+#: 基础成交价档 → (schema_version, equity_model)（off 档，逐位不变）。
+_BASE_EXECUTION = {
+    (BUY_MODE_OPEN, SELL_MODE_OPEN): (5, _MODEL_OPEN_OPEN),
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE): (6, _MODEL_OPEN_CLOSE),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN): (7, _MODEL_TRIGGER_OPEN),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE): (8, _MODEL_TRIGGER_CLOSE),
+}
+#: 两侧都启用时的非 off 档 → (schema_version, equity_model)。
+#: 用户确认的 9/10/11 是**默认买/卖组合 + 两侧都启用**；其余组合顺延。
+_BOTH_EXECUTION = {
+    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_ON): (9, _MODEL_OPEN_OPEN),
+    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_NEXT): (10, _MODEL_OPEN_OPEN),
+    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_IGNORE): (11, _MODEL_OPEN_OPEN),
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_ON): (12, _MODEL_OPEN_CLOSE),
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_NEXT): (13, _MODEL_OPEN_CLOSE),
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_IGNORE): (14, _MODEL_OPEN_CLOSE),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_ON): (15, _MODEL_TRIGGER_OPEN),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_NEXT): (16, _MODEL_TRIGGER_OPEN),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_IGNORE): (17, _MODEL_TRIGGER_OPEN),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_ON): (18, _MODEL_TRIGGER_CLOSE),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_NEXT): (19, _MODEL_TRIGGER_CLOSE),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_IGNORE): (20, _MODEL_TRIGGER_CLOSE),
+}
+
+#: (buy_mode, sell_mode, sell_exit_mode, enabled_sides) → (schema_version, equity_model)
+#: —— **唯一登记表**。off 档忽略侧开关，只登记 "both" 一个规范键。
+EXECUTION_PROFILES = {}
+for (_buy, _sell), (_base_ver, _base_model) in _BASE_EXECUTION.items():
+    EXECUTION_PROFILES[(_buy, _sell, SELL_EXIT_OFF, "both")] = (_base_ver, _base_model)
+for (_buy, _sell, _mode), (_both_ver, _base_model) in _BOTH_EXECUTION.items():
+    for _side, _tp, _sl in _EXIT_SIDE_FLAGS:
+        EXECUTION_PROFILES[(_buy, _sell, _mode, _side)] = (
+            _side_version(_both_ver, _buy, _sell, _side),
+            _exit_model(_base_model, _mode, _side))
 #: 所有已登记的执行模型名（供报告 / 前端校验取值合法）。
 EXECUTION_MODELS = tuple(v[1] for v in EXECUTION_PROFILES.values())
 
 
-def execution_profile(buy_mode: str, sell_mode: str) -> tuple[int, str]:
-    """(买入价口径, 卖出价口径) → (schema_version, equity_model)。
+def execution_profile(buy_mode: str, sell_mode: str,
+                      sell_exit_mode: str = SELL_EXIT_OFF,
+                      take_profit_enabled: bool = True,
+                      stop_loss_enabled: bool = True) -> tuple[int, str]:
+    """(买价口径, 卖价口径, 止盈止损档位, 止盈开关, 止损开关) → 版本与模型名。
 
     **唯一实现**：报告与统计层都从这里取，不允许各写一份映射
     （两份映射漂移 = 报告自证的口径与实际算出来的数字对不上）。
+    `sell_exit_mode` 省略 = off → 既有两参调用逐位不变；off 档忽略两个侧开关。
     """
-    key = (str(buy_mode), str(sell_mode))
+    mode = str(sell_exit_mode)
+    tp, sl = bool(take_profit_enabled), bool(stop_loss_enabled)
+    if mode == SELL_EXIT_OFF:
+        tp = sl = True
+    key = (str(buy_mode), str(sell_mode), mode,
+           resolve_sell_exit_sides(tp, sl))
     if key not in EXECUTION_PROFILES:
         raise ValueError(
             f"未登记的成交口径组合 {key}；合法组合：{sorted(EXECUTION_PROFILES)}。"
@@ -475,6 +577,12 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             max_buy_price: float | None = None,
             buy_mode: str = BUY_MODE_OPEN,
             sell_mode: str = SELL_MODE_OPEN,
+            sell_exit_mode: str = SELL_EXIT_OFF,
+            take_profit_enabled: bool = True,
+            stop_loss_enabled: bool = True,
+            take_profit_pct: float = 0.10,
+            stop_loss_pct: float = 0.10,
+            stopped_out_cooldown: bool = False,
             ex_dividend_by_code: dict | None = None,
             drop_warn_ratio: float = 0.5) -> dict:
     """按目标权重序列 + 收盘价序列，统计组合净值、指标与逐笔明细。
@@ -522,6 +630,29 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                          ⚠️ 这是**独立于 buy_mode 的另一个变量**，四种组合都是
                          独立的绩效口径 → 报告靠 `metrics.sell_mode` /
                          `metrics.equity_model` 自证（版本号见 EXECUTION_PROFILES）。
+      sell_exit_mode    卖出止盈止损档位（**默认 off，逐位不改变旧口径**）：
+                         off        不启用；
+                         on         执行日 high/low 触及阈值 → 当日按 sell_mode 强平；
+                         t0_next    执行日触发 → 下一执行日强平；
+                         t0_ignore  执行日触发 → 只统计、不改仓位。
+                         ⚠️ 触禁用执行日未复权 high/low 对比**当前持仓成本均价**
+                         （分红扣减、送转不改总额）；日线分不出盘中触及时刻
+                         → 「触及即卖」是已知近似，报告会显式声明。
+                         ⚠️ 命中只把该票 target 置 0 → 走既有卖出通道（整手、
+                         一字跌停顺延、sell_mode 定价、成本与逐笔全部照旧），
+                         卖出所得**当日仍按原再平衡投给其他票**（不冻结）。
+      take_profit_enabled / stop_loss_enabled
+                        止盈 / 止损**独立启用开关**（默认都 True，与上一版行为一致）。
+                        关闭的一侧不判触发、不进命中统计；两侧都关时非 off 档
+                        也不产生任何强制卖出（净值与 off 一致），但仍独立标版本。
+                        off 档忽略这两个开关（按未启用处理）。
+      take_profit_pct   止盈阈值（归一化小数，0.10 = 涨 10% 触及即算命中）。
+      stop_loss_pct     止损阈值（归一化小数，0.10 = 跌 10% 触及即算命中）。
+                         两档阈值都是 5% 步进由前端保证；引擎只校验**启用那一侧**
+                         的阈值 >0 且有限（关闭侧残留旧值不阻断回测）。
+      stopped_out_cooldown
+                        买回抑制开关（**仅参数占位**：落盘报告自证，引擎不实现
+                         任何抑制逻辑，true/false 净值行为相同）。
 
     ⚠️ `Σweight > 1` 由 base._as_signals 在信号层就抛错了，这里不再兜底归一化——
     静默归一化会把策略 bug 改写成「半仓运行」，既不可解释也极难排查。
@@ -530,6 +661,31 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     # (code,date)→reason 会残留到这一次，导致明细里的理由来自别的策略/别的回测区间。
     # 显式入参 + 入口即重置，是唯一能杜绝「跨次回测串味」的做法。
     set_trade_reasons(signal_meta or {})
+
+    # 止盈止损参数校验：off 档完全忽略阈值（旧调用、旧报告逐位不变）
+    if sell_exit_mode not in SELL_EXIT_MODES:
+        raise ValueError(
+            f"未登记的止盈止损档位 {sell_exit_mode!r}；合法档位：{SELL_EXIT_MODES}。")
+    if sell_exit_mode == SELL_EXIT_OFF:
+        # off 档开关/阈值全部不生效 → 统一置 False，报告自证「没启用」
+        take_profit_enabled = stop_loss_enabled = False
+    else:
+        take_profit_enabled = bool(take_profit_enabled)
+        stop_loss_enabled = bool(stop_loss_enabled)
+        # 只校验启用的一侧；关闭侧残留的旧阈值不该阻断回测
+        for _name, _val, _on in (("take_profit_pct", take_profit_pct, take_profit_enabled),
+                                 ("stop_loss_pct", stop_loss_pct, stop_loss_enabled)):
+            if not _on:
+                continue
+            try:
+                _v = float(_val)
+            except (TypeError, ValueError):
+                raise ValueError(f"{_name} 必须是有限正数（0.10 = 10%）") from None
+            if not math.isfinite(_v) or _v <= 0:
+                raise ValueError(f"{_name} 必须是有限正数（0.10 = 10%）")
+        take_profit_pct = float(take_profit_pct)
+        stop_loss_pct = float(stop_loss_pct)
+    stopped_out_cooldown = bool(stopped_out_cooldown)
 
     codes: list[str] = []
     for code, pos in (positions_by_code or {}).items():
@@ -653,6 +809,9 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     px_buy = np.zeros((T, C), dtype=np.float32)
     px_sell = np.zeros((T, C), dtype=np.float32)
     px_val = np.zeros((T, C), dtype=np.float32)
+    #: 执行日未复权最高/最低价（止盈止损触发判定；0 = 当日无有效 bar/缺字段）
+    px_high = np.zeros((T, C), dtype=np.float32)
+    px_low = np.zeros((T, C), dtype=np.float32)
     px_bar = np.zeros((T, C), dtype=bool)
     #: 信号日未复权收盘价（执行日的上一个交易日）→ 供「买入价上限」明细留痕
     px_sig_close = np.zeros((T, C), dtype=np.float32)
@@ -718,6 +877,9 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             bar = bar & ~open_missing
         px_bar[:, j] = bar
         px_open[:, j] = np.where(bar, np.nan_to_num(open_a, nan=0.0), 0.0)
+        # 止盈止损用执行日 high/low；缺字段/无 bar → 0（按「判不出来」计数，不当没触发）
+        px_high[:, j] = np.where(bar, np.nan_to_num(high_a, nan=0.0), 0.0)
+        px_low[:, j] = np.where(bar, np.nan_to_num(low_a, nan=0.0), 0.0)
         # 估值价：收盘价；停牌（无 bar）沿用**最后有效收盘价**
         px_val[:, j] = np.where(bar, np.nan_to_num(close_a, nan=0.0), 0.0)
         if (~bar).any():
@@ -835,6 +997,20 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     blocked_builds: list[dict] = []   # 买入被拦的逐条明细
     deferred_sells: list[dict] = []   # 清仓延后的逐条明细
     pending_sell: dict[int, int] = {}  # 列下标 → 首次被跌停挡住的执行日下标
+    # ---- 卖出止盈止损（off 档这些计数恒为 0）----
+    n_exit_tp_hits = 0        # 止盈命中（「交易日×票」，可同日与止损同现）
+    n_exit_sl_hits = 0        # 止损命中（同上）
+    n_exit_ignored = 0        # t0_ignore：命中但只统计、不卖
+    n_exit_deferred = 0       # t0_next：触发后于下一执行日实际进入强平
+    n_exit_acted = 0          # 真正卖出成交的强平次数
+    n_exit_blocked = 0        # 强平当日一字跌停卖不出（复用既有顺延）
+    n_exit_undecidable = 0    # 持仓但 high/low 缺失 → 判不出来，不当没触发
+    pending_exit: dict[int, int] = {}        # 列下标 → t0_next 触发日下标
+    pending_exit_reason: dict[int, str] = {}  # 列下标 → 触发原因
+    exit_reasons: dict[tuple[str, str], tuple[str, dict]] = {}  # 逐笔卖出理由覆盖
+    # 两侧开关都关（或 off 档）→ 不判触发、不产生 pending；仍保留档位标记供报告自证
+    exit_active = (sell_exit_mode != SELL_EXIT_OFF
+                   and (take_profit_enabled or stop_loss_enabled))
     # ---- 破产（阈值截断 / 净值归零）----
     bankrupt_idx = -1
     nav_zero_idx = -1
@@ -862,6 +1038,61 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                 # 但它改变了持仓股数 → 不记的话明细的股数会与净值对不上）
                 ex_events_log.setdefault(j, []).append((t, codes[j], added, dividend))
 
+        # ---- 1b) 卖出止盈止损：执行日 high/low 判定 → 强制清仓掩码 ----
+        # ⚠️ 只看**昨日结转的持仓**（今天买入的股不参与今天的判定，否则前视）；
+        #    除权已在 1) 处理 → 成本基准与当日 raw 价同量纲。
+        force_exit_today = np.zeros(C, dtype=bool)
+        exit_reason_today: dict[int, str] = {}
+        if exit_active:
+            # t0_next：上一执行日触发的，今天动作；停牌日不动作但保留到能交易为止
+            for _j in list(pending_exit):
+                _j = int(_j)
+                # 停牌（无 bar）→ 今天动作不了，但触发没有失效 → 保留到能卖那天；
+                # 已经不在持仓（策略自己卖了）→ 挂起状态作废，避免隔几天突然冒出来。
+                if int(ledger.shares[_j]) <= 0:
+                    pending_exit.pop(_j, None)
+                    pending_exit_reason.pop(_j, None)
+                    continue
+                if not bool(px_bar[t, _j]):
+                    continue
+                pending_exit.pop(_j, None)
+                _reason = pending_exit_reason.pop(_j, "止盈止损触发")
+                force_exit_today[_j] = True
+                exit_reason_today[_j] = _reason
+                n_exit_deferred += 1
+
+            # 今日新触发：high ≥ 成本×(1+止盈) 或 low ≤ 成本×(1−止损)
+            for _j in np.flatnonzero(ledger.shares > 0):
+                _j = int(_j)
+                _cost = ledger.cost_price(_j)
+                if _cost <= 0:
+                    continue
+                _hi = float(px_high[t, _j])
+                _lo = float(px_low[t, _j])
+                if not (bool(px_bar[t, _j]) and _hi > 0 and _lo > 0):
+                    # 判不出来 = 不知道 ≠ 没有 → 显式计数，绝不静默当没触发
+                    n_exit_undecidable += 1
+                    continue
+                # 独立开关：关闭的一侧完全不参与判定，也不计命中
+                _hit_tp = (take_profit_enabled
+                           and _hi >= _cost * (1.0 + take_profit_pct))
+                _hit_sl = (stop_loss_enabled
+                           and _lo <= _cost * (1.0 - stop_loss_pct))
+                if not (_hit_tp or _hit_sl):
+                    continue
+                n_exit_tp_hits += int(_hit_tp)
+                n_exit_sl_hits += int(_hit_sl)
+                # 日线分不出同日先后 → 双触保守按止损优先（文档显式声明）
+                _reason = "止损触发" if _hit_sl else "止盈触发"
+                if sell_exit_mode == SELL_EXIT_ON:
+                    force_exit_today[_j] = True
+                    exit_reason_today[_j] = _reason
+                elif sell_exit_mode == SELL_EXIT_NEXT:
+                    pending_exit[_j] = t
+                    pending_exit_reason[_j] = _reason
+                else:  # t0_ignore：只留痕，不改仓位
+                    n_exit_ignored += 1
+
         nav_prev = nav[t - 1] if t > 0 else float(initial_capital)
         if nav_prev <= 0:
             nav_prev = float(initial_capital)
@@ -878,7 +1109,14 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         # 目标股数：可成交且目标权重>0 → floor 到整手；可成交且目标权重=0 → 清仓；
         # 不可成交（停牌）→ 保持原股数（当日无法调仓）
         target = np.where(tradable, 0.0, held)
-        ok = tradable & (w_t > 0) & (px_ref[t] > 0)
+        # 止盈止损命中只把该票目标清 0 → 复用既有卖出通道；停牌日不动，
+        # 其他票的 target 不变 → 卖出所得仍按原再平衡当日投出去（不冻结）。
+        force_apply = force_exit_today & tradable
+        if force_apply.any():
+            target = np.where(force_apply, 0.0, target)
+        # ⚠️ 必须排除止盈止损强平票：否则下面按 w_t 算目标时又把 target 覆盖回持仓，
+        #    命中只留统计、不真卖（实测过：hits=1 但 trades 里没有卖出）。
+        ok = tradable & (w_t > 0) & (px_ref[t] > 0) & ~force_apply
         if ok.any():
             raw_target = w_t[ok] * nav_open / px_ref[t][ok].astype(np.float64)
             if lot_size > 0:
@@ -906,6 +1144,8 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         #           跌停板上全是卖单 → **卖不出**（任何卖出都拦）。
         blocked_buy_phys = m_buy_phys[t] & want_buy
         blocked_sell_phys = m_sell_phys[t] & want_sell
+        if sell_exit_mode != SELL_EXIT_OFF:
+            n_exit_blocked += int((force_apply & blocked_sell_phys).sum())
         # 策略主动放弃：只拦**建仓**（已持有的按目标继续持有，不受这些条件影响）
         blocked_cancel = m_cancel[t] & want_buy & is_build
         blocked_abnormal = m_abnormal[t] & want_buy & is_build
@@ -923,7 +1163,7 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
 
         def _do_sells(_t=t):
             """执行卖出 → 现金进账。返回卖出毛额。"""
-            nonlocal sell_gross, cost_total
+            nonlocal sell_gross, cost_total, n_exit_acted
             gross = 0.0
             for j in np.flatnonzero(want_sell & ~blocked_sell_phys):
                 j = int(j)
@@ -936,6 +1176,12 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                                    is_sell=True)
                 ledger.sell(j, sh, px, cost)
                 sell_events.setdefault(j, []).append((_t, codes[j], sh, px, cost, amt))
+                if sell_exit_mode != SELL_EXIT_OFF and force_apply[j]:
+                    n_exit_acted += 1
+                    _sig_day = common[_t - 1] if _t > 0 else common[_t]
+                    exit_reasons[(codes[j], _sig_day)] = (
+                        exit_reason_today.get(j, "止盈止损触发"),
+                        {"sell_exit_mode": sell_exit_mode})
                 gross += amt
                 cost_total += cost
                 pro = amt * commission
@@ -1135,6 +1381,48 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             "默认档是执行日开盘价 → **本报告的绩效数字不可与默认档直接对比**"
             "（metrics.schema_version 已随之升档）。"
             "⚠️ 本档位下卖出所得**当日收盘才到账** → 当日买入只能用昨收结转的现金。")
+    if sell_exit_mode != SELL_EXIT_OFF:
+        _sides = []
+        if take_profit_enabled:
+            _sides.append(f"止盈 +{take_profit_pct:.1%}（开）")
+        if stop_loss_enabled:
+            _sides.append(f"止损 −{stop_loss_pct:.1%}（开）")
+        _sides_text = "、".join(_sides) if _sides else "止盈/止损两侧都未启用"
+        flags.append(
+            f"sell_exit_mode: 卖出止盈止损 = {SELL_EXIT_LABELS[sell_exit_mode]}；"
+            f"启用侧：{_sides_text}。关闭的一侧不判触发、不计命中。"
+            f"执行日 high/low 命中 {n_exit_tp_hits + n_exit_sl_hits} 个「交易日×票」"
+            f"（止盈 {n_exit_tp_hits} / 止损 {n_exit_sl_hits}；同日双触日线分不出先后，"
+            "**保守按止损优先**）。实际强平成交 "
+            f"{n_exit_acted} 次，t0_next 下一执行日进入强平 {n_exit_deferred} 次，"
+            f"一字跌停卖不出 {n_exit_blocked} 次，t0_ignore 仅统计 {n_exit_ignored} 次。")
+        if not exit_active:
+            flags.append(
+                "sell_exit_no_side: 止盈与止损开关**都未勾选** → 不会产生任何强制卖出，"
+                "净值与 off 档一致；仍按独立口径标记 schema_version，"
+                "用于区分「勾了档位但两侧都关」与「直接关闭」.")
+        else:
+            flags.append(
+                "sell_exit_timing: 止盈止损用**执行日未复权 high/low** 判触发，"
+                f"成交价仍按 sell_mode={sell_mode}。"
+                "⚠️ 日线分不出盘中触及时刻：同日触及后按开盘/收盘价成交是**已知近似**，"
+                "不要当成触发价精确成交；命中只把该票目标清 0，卖出所得当日仍按原再平衡"
+                "投给其他票（不冻结、不抑制买回）。")
+        if sell_exit_mode == SELL_EXIT_IGNORE:
+            flags.append(
+                "sell_exit_ignored: t0_ignore 档**只统计触发、不改仓位**，"
+                "净值与 off 档一致；仍按四档单选独立标记 schema_version，"
+                "用于区分「勾了但选择忽视」与「没勾」，不表示绩效必然不同。")
+        if stopped_out_cooldown:
+            flags.append(
+                "sell_exit_cooldown_placeholder: stopped_out_cooldown=true 已记录，"
+                "但**仅为参数占位**——引擎尚未实现任何买回抑制，true/false 的成交与"
+                "净值完全相同。不要把该档报告当成已抑制买回的结果。")
+        if n_exit_undecidable:
+            flags.append(
+                f"sell_exit_undecidable: {n_exit_undecidable} 个「交易日×票」有持仓但"
+                "拿不到有效 high/low（停牌或字段缺失）→ **判不出来**，"
+                "不计为触发也不强平；请补齐 raw 行情后重跑。")
     if capped_points:
         flags.append(
             f"position_cap: 单股仓位上限 {cap:.2%} 生效 —— {len(capped_codes)} 只票的"
@@ -1245,11 +1533,15 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     from strategies.core.trades_shares import _build_trades_shares
     # ⚠️ 成交事件**已经按列下标分组**（引擎里就是 {j: [...]}）→ 直接传，
     #    不在这里再转一道：多一次转换 = 多一处可能与账本漂移的地方。
+    # off 档直接复用原索引对象，保证逐笔口径与旧版逐位一致。
+    reasons_for_trades = _TRADE_REASONS
+    if exit_reasons:
+        reasons_for_trades = {**_TRADE_REASONS, **exit_reasons}
     trades, per_stock, closed_all = _build_trades_shares(
         codes, common, raw_by_code or {},
         buy_events, sell_events, ex_events_log,
         ledger.positions(),
-        reasons_index=_TRADE_REASONS)
+        reasons_index=reasons_for_trades)
 
     # `eff` = **已平仓**的持仓段（不含 mark-to-market 的未平仓段）。
     # ⚠️ 这里**不能**再按 `shares > 0` 过滤：净值是权重口径、根本不模拟股数，
@@ -1299,7 +1591,9 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     # 成交口径 → (schema_version, equity_model)：**唯一实现**在 EXECUTION_PROFILES。
     # ⚠️ 不在这里写 if/else：那份映射一旦与登记表漂移，
     #    报告就会自证一个「实际没算」的档位 → 两份报告静默错配。
-    schema_version, equity_model = execution_profile(buy_mode, sell_mode)
+    schema_version, equity_model = execution_profile(
+        buy_mode, sell_mode, sell_exit_mode,
+        take_profit_enabled, stop_loss_enabled)
 
     metrics = {
         # ⚠️ **schema_version 随成交口径走**（登记表 EXECUTION_PROFILES）：
@@ -1314,6 +1608,17 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         "execution_model": equity_model,
         "buy_mode": buy_mode,
         "sell_mode": sell_mode,
+        # ---- 卖出止盈止损（off 档 = 旧报告默认，逐位不变）----
+        # ⚠️ 旧报告没有这些字段 → 等价于 off；新 off 档保持 5-8，
+        #    非 off 档由 EXECUTION_PROFILES 按「档位×启用侧」分配独立版本号。
+        "sell_exit_mode": sell_exit_mode,
+        "sell_exit_sides": resolve_sell_exit_sides(take_profit_enabled,
+                                                   stop_loss_enabled),
+        "take_profit_enabled": bool(take_profit_enabled),
+        "stop_loss_enabled": bool(stop_loss_enabled),
+        "take_profit_pct": float(take_profit_pct),
+        "stop_loss_pct": float(stop_loss_pct),
+        "stopped_out_cooldown": bool(stopped_out_cooldown),
         "total_return": total_return,
         "annual_return": ann,          # ⚠️ 不能 float(ann)：净值非正时 ann 是 None
         "max_drawdown": max_dd,
@@ -1453,6 +1758,29 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         # status = "sold"（延后后实际卖出，带实际卖出日与卖出价）
         #        / "cancelled"（延后期间策略又改主意继续持有 → 没卖）
         "sell_deferrals": deferred_sells,
+        # 卖出止盈止损：off 档四个计数恒为 0；非 off 档与 metrics / flags 同源。
+        # hits 按「交易日×票」计，同日双触会在止盈与止损各记 1 次（保守按止损执行）。
+        "sell_exit": {
+            "mode": sell_exit_mode,
+            "sides": resolve_sell_exit_sides(take_profit_enabled,
+                                             stop_loss_enabled),
+            "take_profit_enabled": bool(take_profit_enabled),
+            "stop_loss_enabled": bool(stop_loss_enabled),
+            "active": bool(exit_active),
+            "take_profit_pct": float(take_profit_pct),
+            "stop_loss_pct": float(stop_loss_pct),
+            "stopped_out_cooldown": bool(stopped_out_cooldown),
+            "hits": {
+                "take_profit": n_exit_tp_hits,
+                "stop_loss": n_exit_sl_hits,
+                "ignored": n_exit_ignored,
+                "acted_next_day": n_exit_deferred,
+                "sold": n_exit_acted,
+                "blocked_limit_down": n_exit_blocked,
+            },
+            "undecidable_points": n_exit_undecidable,
+            "cooldown_implemented": False,
+        },
     })
 
 

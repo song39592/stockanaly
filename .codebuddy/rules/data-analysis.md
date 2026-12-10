@@ -8,8 +8,8 @@ enabled: true
 
 > 只管「要跑实验时」怎么跑。读已落盘报告见 `report-analysis.md`。
 > 展开佐例与数字 → `docs/backtest-credibility.md`；报告字段 → `backend_fastapi/README.md`。
-> ⚠️ **JWZZ 族现无权威结论文档** —— 旧口径结论已作废归档（`docs/archive/jwzz-*`）
-> → **重跑前勿引用旧数字**（现状与目录地图见 `docs/README.md`）。
+> ⚠️ **JWZZ 旧口径结论已作废**（`docs/archive/jwzz-*`），勿引用；
+> 现行仅 `jwzz_cross` 有结论（`docs/jwzz-cross.md`），现状见 `docs/README.md`。
 
 ## 一、执行路径
 
