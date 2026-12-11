@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from .base import ParamSpec, indicator, series_line
+from .chip_peak_price_core import peak_price_series
 from .data import chip_rows_of, code_of
 
 
@@ -28,16 +29,15 @@ from .data import chip_rows_of, code_of
 def chip_cost(df: pd.DataFrame, *, ctx=None, formula: str = "tri_decay") -> dict:
     rows, frames = chip_rows_of(df, formula_id=formula, code=code_of(ctx))
     centers = frames.centers
-    avg, peak = [], []
+    peak = peak_price_series(rows, centers)      # 与 PEAKPX / PEAKDEV 共用同一口径
+    avg = []
     for i in range(len(rows)):
         row = rows[i]
         if np.all(np.isnan(row)):
             avg.append(float("nan"))
-            peak.append(float("nan"))
             continue
         total = float(row.sum())
         avg.append(float((centers * row).sum() / total) if total > 0 else float("nan"))
-        peak.append(float(centers[int(np.argmax(row))]))
     index = df.index
     return {"series": [
         series_line("平均成本", pd.Series(avg, index=index)),
