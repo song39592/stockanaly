@@ -111,7 +111,7 @@ def _htop_series(code: str, start: str | None, end: str | None,
         ParamSpec("M", "float", 0.05, min=0.01, max=0.2,
                    label="单股仓位 M(0.05=1/20)"),
     ],
-    version="1",
+    version="2",
 )
 def jwzz_htop(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 95.0,
               smooth_period: int = 0, top_n: int = 10,

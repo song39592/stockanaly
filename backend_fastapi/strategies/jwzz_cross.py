@@ -59,7 +59,7 @@ DEFAULT_COST_PERIOD = 5
 
 @strategy(
     id="jwzz_cross",
-    version="3",
+    version="4",
     name="JWZZ 上穿/下穿",
     category="趋势",
     description="价量偏离度 JWZZ 上穿阈值（默认 95‰）视为进入强势状态并买入，"
