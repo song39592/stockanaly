@@ -100,8 +100,13 @@ class JwzzPanel:
         days  统一交易日轴（各标的交易日的并集，升序）
         bull  C×T bool，当日是否处于强势区（JWZZ > 阈值）
               **停牌沿用上一个有值的状态**（停牌不清仓、不改状态）
+              **序列开头从空仓开始**：首个有效值即便 > 阈值也不置强势，
+              必须等一次真正的上穿（见 `up`）才进入。
         val   C×T float32，当日偏离度值（停牌沿用上一个有值）
-        dn    C×T bool，当日是否发生「下穿阈值」事件（只有有行情的日子才可能为 True）
+        up    C×T bool，当日是否发生「上穿阈值」**严格穿越**事件
+              （前值可用且 ≤ 阈值、当日 > 阈值；首个有效值不算；只有有行情的日子才可能为 True）
+        dn    C×T bool，当日是否发生「下穿阈值」严格穿越事件（前值 > 阈值、当日 ≤ 阈值；
+              只有有行情的日子才可能为 True）
         bar   C×T bool，当日该票**是否有行情**（停牌日为 False）
               —— 「买不进 / 没得买」的判定要用它：停牌的票买不进去，
               不能占掉一次买入名额。
@@ -111,6 +116,7 @@ class JwzzPanel:
     days: list[str] = field(default_factory=list)
     bull: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=bool))
     val: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=np.float32))
+    up: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=bool))
     dn: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=bool))
     bar: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), dtype=bool))
 
@@ -128,8 +134,10 @@ def jwzz_panel(bars: dict[str, pd.DataFrame],
         smooth_period > 1 时用 `SMA(JWZZ, N, 1)` 平滑线；0/1 = 原始 JWZZ
 
     口径要点：
-      * **上穿** = 当前 > 阈值 且（前值 ≤ 阈值 或 前值不可用）——
-        首个有效值也算上穿（从无效区进入强势区），否则强势新股要等下一次真穿越才建仓；
+      * **上穿** = 当前 > 阈值 且 **前值可用且 ≤ 阈值**（严格穿越）；
+        ⚠️ **首个有效值不算上穿**：序列开头一律从空仓起步，必须等一次真正的
+        「弱势→强势」穿越才建仓 —— 否则低阈值下（如 -150）回测首日全池
+        「首值即强势」会被当成上穿一次性买满，资金被摊薄到连一手都买不起。
       * **下穿** = 当前 ≤ 阈值 且 前值 > 阈值（严格穿越事件）；
       * **停牌不清仓**：无行情的日子沿用上一个有值的状态与数值；
       * 根数不足 `period + 1` 或整条无有效值的票直接不参与（不进矩阵）。
@@ -154,6 +162,7 @@ def jwzz_panel(bars: dict[str, pd.DataFrame],
     cols: list[str] = []
     bull_rows: list[np.ndarray] = []
     val_rows: list[np.ndarray] = []
+    up_rows: list[np.ndarray] = []
     dn_rows: list[np.ndarray] = []
     bar_rows: list[np.ndarray] = []
 
@@ -174,7 +183,9 @@ def jwzz_panel(bars: dict[str, pd.DataFrame],
         prev = np.empty_like(arr)
         prev[1:] = arr[:-1]
         prev[0] = np.nan
-        up = (arr > thr) & ((prev <= thr) | ~np.isfinite(prev))
+        # 严格穿越：上/下穿都要求「前值可用」。首个有效值（prev=NaN）不算上穿 →
+        # 序列开头从空仓起步；也不算下穿（dn 本就要求 prev > thr）。
+        up = (arr > thr) & np.isfinite(prev) & (prev <= thr)
         dn = (arr <= thr) & (prev > thr)
 
         # 状态机：上穿置 True、下穿置 False；用「最后一次事件」向量化求解。
@@ -195,10 +206,12 @@ def jwzz_panel(bars: dict[str, pd.DataFrame],
                           dtype=np.int64, count=len(df))
         row_state = np.full(T, -1, dtype=np.int8)
         row_val = np.zeros(T, dtype=np.float32)
+        row_up = np.zeros(T, dtype=bool)
         row_dn = np.zeros(T, dtype=bool)
         row_bar = np.zeros(T, dtype=bool)
         row_state[idx[finite]] = state[finite].astype(np.int8)
         row_val[idx[finite]] = arr[finite].astype(np.float32)
+        row_up[idx[up]] = True
         row_dn[idx[dn]] = True
         row_bar[idx] = True
 
@@ -213,6 +226,7 @@ def jwzz_panel(bars: dict[str, pd.DataFrame],
         cols.append(code)
         bull_rows.append(row_state > 0)
         val_rows.append(row_val)
+        up_rows.append(row_up)
         dn_rows.append(row_dn)
         bar_rows.append(row_bar)
 
@@ -223,6 +237,7 @@ def jwzz_panel(bars: dict[str, pd.DataFrame],
         days=days,
         bull=np.stack(bull_rows),
         val=np.stack(val_rows),
+        up=np.stack(up_rows),
         dn=np.stack(dn_rows),
         bar=np.stack(bar_rows),
     )

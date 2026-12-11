@@ -72,7 +72,7 @@ DEFAULT_COST_PERIOD = 5
 
 @strategy(
     id="jwzz_limit_pre",
-    version="1",
+    version="2",
     name="JWZZ 隔日涨停预判",
     category="趋势",
     description="用「次日涨停价」替代信号日收盘价算 JWZZ 偏离度并排序，"

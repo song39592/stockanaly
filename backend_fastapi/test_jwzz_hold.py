@@ -28,6 +28,7 @@ from strategies.core import base, data                    # noqa: E402
 from strategies.core import registry                       # noqa: E402
 from strategies import jwzz_hold as jwzz_hold_mod          # noqa: E402
 from strategies import jwzz_cross as jwzz_cross_mod        # noqa: E402
+from strategies import jwzz_cross_all as jwzz_cross_all_mod  # noqa: E402
 from formulas.jwzz import jwzz_panel                      # noqa: E402
 
 DATES = [
@@ -257,6 +258,25 @@ class TestJwzzPanel(unittest.TestCase):
         self.assertTrue(bool(p.bull[row, 10]))      # 停牌日：沿用强势
         self.assertFalse(bool(p.bar[row, 10]))
 
+    def test_first_bar_strong_does_not_count_as_up_cross(self):
+        """严格上穿：首值即强势不算上穿，序列开头从空仓起步。"""
+        bars = {"AAA": _df([1.1] * 30)}              # 全程强势（JWZZ=100>95）
+        p = self._panel(bars)
+        row = p.cols.index("AAA")
+        self.assertEqual(int(p.up[row].sum()), 0)   # 没有任何上穿事件
+        self.assertFalse(bool(p.bull[row, 0]))      # 开头空仓
+        self.assertFalse(bool(p.bull[row, 29]))     # 全程不建仓（没等来真穿越）
+        self.assertTrue(bool(p.bar[row, 0]))       # 有行情，只是没有穿越事件
+
+    def test_first_bar_weak_then_up_cross_is_real(self):
+        """先弱势后穿越：上穿只发生在真穿越那天，之前保持空仓。"""
+        bars = {"AAA": _df([1.0] * 12 + [1.1] * 18)}
+        p = self._panel(bars)
+        row = p.cols.index("AAA")
+        self.assertFalse(bool(p.up[row, 11]))
+        self.assertTrue(bool(p.up[row, 12]))        # 严格穿越日
+        self.assertFalse(bool(p.bull[row, 11]))
+
 
 class TestJwzzCrossUnchanged(unittest.TestCase):
     """`jwzz_cross` 改用共享面板后行为不变（掉出前 N 仍当天卖出）。"""
@@ -273,3 +293,52 @@ class TestJwzzCrossUnchanged(unittest.TestCase):
         self.assertEqual(sorted(days[DATES[15]]), ["AAA", "BBB"])
         self.assertAlmostEqual(days[DATES[15]]["AAA"].weight, 0.0)
         self.assertAlmostEqual(days[DATES[15]]["BBB"].weight, 1.0)
+
+
+class TestJwzzCrossAllEvents(unittest.TestCase):
+    """`jwzz_cross_all` v2：只认上穿买 / 下穿卖，无持仓上限，事件日整组等权重发。"""
+
+    def test_buy_on_up_cross_sell_on_down_cross_silent_between(self):
+        bars = {
+            "AAA": _df([1.0] * 12 + [1.1] * 18),             # 12 上穿，之后一直强势
+            "BBB": _df([1.0] * 15 + [1.2] * 7 + [1.0] * 8),   # 15 上穿，22 下穿
+        }
+        days = _by_day(_run(jwzz_cross_all_mod.jwzz_cross_all, bars))
+
+        # 12：AAA 上穿 → 全仓买入
+        self.assertEqual(sorted(days[DATES[12]]), ["AAA"])
+        self.assertAlmostEqual(days[DATES[12]]["AAA"].weight, 1.0)
+        self.assertIn("上穿", days[DATES[12]]["AAA"].reason)
+
+        # 13/14：AAA 仍在强势区，但没有新的穿越事件 → 不发单
+        # （这正是「上穿事件」与「JWZZ > 阈值就发单」的分界线）
+        self.assertNotIn(DATES[13], days)
+        self.assertNotIn(DATES[14], days)
+
+        # 15：BBB 上穿 → 整组重发两只，等权
+        self.assertEqual(sorted(days[DATES[15]]), ["AAA", "BBB"])
+        self.assertAlmostEqual(days[DATES[15]]["AAA"].weight, 0.5)
+        self.assertAlmostEqual(days[DATES[15]]["BBB"].weight, 0.5)
+        self.assertIn("上穿", days[DATES[15]]["BBB"].reason)
+        self.assertIn("持有", days[DATES[15]]["AAA"].reason)
+
+        # 16~21：两只都没事件 → 全程不发单（ffill 维持持仓）
+        for i in range(16, 22):
+            self.assertNotIn(DATES[i], days)
+
+        # 22：BBB 下穿 → 显式 0，AAA 整组重发、仓位移回全仓
+        self.assertEqual(sorted(days[DATES[22]]), ["AAA", "BBB"])
+        self.assertAlmostEqual(days[DATES[22]]["BBB"].weight, 0.0)
+        self.assertIn("下穿", days[DATES[22]]["BBB"].reason)
+        self.assertAlmostEqual(days[DATES[22]]["AAA"].weight, 1.0)
+
+    def test_no_position_cap_and_weight_sum(self):
+        bars = {f"C{i:02d}": _df([1.0] * 12 + [1.15] * 18) for i in range(15)}
+        days = _by_day(_run(jwzz_cross_all_mod.jwzz_cross_all, bars))
+        self.assertEqual(len(days[DATES[12]]), 15)          # 无 top_n 上限
+        self.assertAlmostEqual(sum(s.weight for s in days[DATES[12]].values()), 1.0)
+
+    def test_passes_registry_validation_and_version(self):
+        rec = registry._validate_module("jwzz_cross_all", "jwzz_cross_all.py")
+        self.assertEqual(rec.get("status"), "ok", rec.get("error"))
+        self.assertEqual(base.REGISTRY["jwzz_cross_all"].version, "3")
