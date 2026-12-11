@@ -24,7 +24,8 @@ import importlib
 
 from core.registry_scan import iter_module_names
 
-_EXCLUDE = {"__init__", "base", "registry", "data", "scan", "golden"}
+_EXCLUDE = {"__init__", "base", "registry", "data", "scan", "golden",
+            "chip_peak_price_core"}
 for _name in iter_module_names(__path__[0], _EXCLUDE):
     try:
         importlib.import_module(f"{__name__}.{_name}")
