@@ -6,6 +6,19 @@
 
 ### 新增
 
+- **`docs/jwzz-cross.md` 新增 §十：抄底方案（jwzz_cross_all 负阈值）**：
+  明确“追高 vs 抄底”的口径边界 —— §一~§九 是正阈值追高 `jwzz_cross`，
+  §十 是 `threshold=-150~-400‰` 的 `jwzz_cross_all` 深跌修复方案，两者结论不互相继承。
+  录入 2026-12-12 的 7 份同池同区间报告：−300 最均衡、−350/−400 账面更高但高度集中，
+  −400+仅止损账面最好但未过三道闸；`docs/README.md` / `docs/requirement.md` 同步区分口径。
+- **更正：追高/抄底拆为两份独立报告**。新增 `docs/jwzz-dip.md`，独立维护抄底方案
+  （7 份报告、大盘状态 α、结论边界）；`docs/jwzz-cross.md` 回归单一追高口径，仅留指针。
+  `docs/README.md` / `docs/requirement.md` 同步为“追高看 cross、抄底看 dip”；
+  上一条“§十收录抄底”的记录以本条为准。
+- **样本下限改为分档**（`.codebuddy/rules/report-analysis.md` §四 +
+  `docs/backtest-credibility.md` §7.5）：高频日频重排仍按 ≥1000 笔；
+  中低频/事件驱动按 ≥300 / ≥100 独立建仓周期只给观察级结论。强结论仍需三道闸 +
+  集中度检查（前5大盈利票占正收益 >80% 不得升级）。规则区同步压缩重复表述，守住 2.8 万字符上限。
 - **新增 `docs/jwzz-cross.md`（JWZZ 现行口径结论文档）**：基于 5 份修复后引擎的报告
   （`164256` 卖收 schema 6；`160018`/`095007`/`100024`/`100750` 卖开 schema 5），
   按 `report-analysis.md` 落盘三档结论、可比性清单、4 段阶段拆分与样本下限声明。
