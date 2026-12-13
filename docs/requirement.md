@@ -85,7 +85,10 @@
   `jwzz_cross_timing`（JWZZ 上穿/下穿 **+ 大盘状态择时**：选股口径同 `jwzz_cross`，
   只多一层「大盘在 MA 之上按正常仓位/持仓上限持有、跌破则降仓或空仓」的开关；
   状态判定**无前视**（决策日只用前一日收盘及更早），空仓 = 真清仓 → 付换手成本）、
-  `jwzz_cross_all`（JWZZ 上穿/下穿，全量等权）、`jwzz_hold`（JWZZ 买入后持有到下穿，
+  `jwzz_cross_all`（JWZZ 上穿/下穿，全量等权；**负阈值 `threshold<0` 时为抄底/深跌修复口径，
+  与正阈值追高口径 `jwzz_cross` / `jwzz_limit_pre` 不是同一参数族，结果不可直接对比；
+  追高结论见 `docs/jwzz-cross.md`，抄底结论见 `docs/jwzz-dip.md`**）、
+  `jwzz_hold`（JWZZ 买入后持有到下穿，
   槽位制：最多 N 只、单票固定仓位、每日按 JWZZ 排名买前 k 只、槽位满则当天买不进）、
   `jwzz_htop`（JWZZ 强势区买入 / 下穿或破 HTOP 清仓：买入按 JWZZ 排名取前 N、
   每只固定 `M`（默认 1/20），**跌出前 N 不卖**；只在 JWZZ 收盘下穿 95‰

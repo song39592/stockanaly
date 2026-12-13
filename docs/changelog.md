@@ -6,6 +6,38 @@
 
 ### 新增
 
+- **启动器等待 Uvicorn 监听横幅后再探活**（`launcher/StockPoolLauncher.cs`）：后端 stdout 出现
+  `Uvicorn running on` 后才开始 `/health` 轮询，并给 Windows asyncio 0.7 秒稳定窗口，
+  规避 Windows Proactor 在监听最初瞬间 accept 到取消连接时抛 `WinError 64` 并关闭监听 socket 的问题。
+  45 秒提示文案未改。
+- **集中度规则改为稳健综合评分**：删除“前 5 大盈利票占正收益 >80% 硬门槛”，改为同批相对比较
+  剔除前 5 大后的收益下降幅度 / 剩余收益，并综合夏普、回撤、单笔期望、成本、笔数；
+  避免 `80.6% vs 79.9%` 这类阈值过拟合。`.codebuddy/rules/report-analysis.md` 与
+  `docs/backtest-credibility.md` §7.5 同步。抄底报告据 `cp=3/4/5/6/8/10/13` 扫描改选
+  `cp=10` 为均衡候选；`cp=4` 是账面峰值但剔除前 5 大后收益转负，`cp=5` 综合排名靠后。
+- **同池打乱排序改为按策略形态适用**（`.codebuddy/rules/data-analysis.md` +
+  `report-analysis.md` + `docs/backtest-credibility.md` §4/§7.5）：排序取子集策略继续做打乱对照；
+  全量信号等权策略（`jwzz_cross_all`）标「不适用」，用同参复现、换池重复、集中度检查替代，
+  不把 N/A 写成“通过”。`docs/jwzz-dip.md` 同步：9 组换池 9/9 正但收益中枢更低，
+  打乱探针基线/seed 的 equity 与 metrics 逐位一致；结论仍不升级。
+- **`docs/jwzz-dip.md` 扩为 18 份报告的两批口径**：新增 `cp=5` 11 份（`−300/−350/−400`
+  的 stop/none 配对、三次 −300+止损复现、两次 −350+止损复现、一份误跑成仅止盈的对照），
+  与原有 `cp=13` 7 份分节记录；新增状态 α、阶段拆分、收益集中度与“止损改善净值路径、
+  恶化单笔质量”的跨阈值结论。三组同参逐位复现通过，换池重复/同池打乱仍缺，
+  结论维持“这一组的观察”。`docs/README.md` 同步。
+- **`docs/jwzz-cross.md` 新增 §十：抄底方案（jwzz_cross_all 负阈值）**：
+  明确“追高 vs 抄底”的口径边界 —— §一~§九 是正阈值追高 `jwzz_cross`，
+  §十 是 `threshold=-150~-400‰` 的 `jwzz_cross_all` 深跌修复方案，两者结论不互相继承。
+  录入 2026-12-12 的 7 份同池同区间报告：−300 最均衡、−350/−400 账面更高但高度集中，
+  −400+仅止损账面最好但未过三道闸；`docs/README.md` / `docs/requirement.md` 同步区分口径。
+- **更正：追高/抄底拆为两份独立报告**。新增 `docs/jwzz-dip.md`，独立维护抄底方案
+  （7 份报告、大盘状态 α、结论边界）；`docs/jwzz-cross.md` 回归单一追高口径，仅留指针。
+  `docs/README.md` / `docs/requirement.md` 同步为“追高看 cross、抄底看 dip”；
+  上一条“§十收录抄底”的记录以本条为准。
+- **样本下限改为分档**（`.codebuddy/rules/report-analysis.md` §四 +
+  `docs/backtest-credibility.md` §7.5）：高频日频重排仍按 ≥1000 笔；
+  中低频/事件驱动按 ≥300 / ≥100 独立建仓周期只给观察级结论。强结论仍需三道闸 +
+  集中度检查（前5大盈利票占正收益 >80% 不得升级）。规则区同步压缩重复表述，守住 2.8 万字符上限。
 - **新增 `docs/jwzz-cross.md`（JWZZ 现行口径结论文档）**：基于 5 份修复后引擎的报告
   （`164256` 卖收 schema 6；`160018`/`095007`/`100024`/`100750` 卖开 schema 5），
   按 `report-analysis.md` 落盘三档结论、可比性清单、4 段阶段拆分与样本下限声明。
