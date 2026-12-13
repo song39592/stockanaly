@@ -75,6 +75,9 @@ namespace StockPool
         public Process Proc;
         public bool Owned;      // 是否由本程序拉起（外部已运行时为 false，不抢占、不误杀）
         public bool Starting;
+        // 后端 stdout 看到 "Uvicorn running on" 后置位；启动器按它决定何时开始 /health 轮询。
+        // 直接抢在监听最初几毫秒探活，Windows Proactor 的 accept 偶发 WinError 64 并关闭监听 socket。
+        public volatile bool ListenBannerSeen;
 
         public bool Alive
         {
@@ -90,6 +93,7 @@ namespace StockPool
             try
             {
                 Starting = true;
+                ListenBannerSeen = false;
                 var psi = new ProcessStartInfo();
                 psi.FileName = Exe;
                 psi.Arguments = Args;
@@ -108,7 +112,10 @@ namespace StockPool
                 p.EnableRaisingEvents = true;
                 p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
                 {
-                    if (e.Data != null && log != null) log(e.Data);
+                    if (e.Data == null) return;
+                    if (!ListenBannerSeen && e.Data.IndexOf("Uvicorn running on", StringComparison.OrdinalIgnoreCase) >= 0)
+                        ListenBannerSeen = true;
+                    if (log != null) log(e.Data);
                 };
                 p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
                 {
@@ -2537,6 +2544,7 @@ namespace StockPool
                     Ui(delegate { Log("系统", "正在启动后端…"); });
                     Ui(delegate { StartBackend(false); });
                     BootStage("等待后端服务就绪…", 45);
+                    WaitListenBanner(_backend, 45);
                     if (!WaitHealth(_backend, 45))
                     {
                         BootFailed("后端服务在 45 秒内没有就绪（健康检查未通过）", true);
@@ -2643,6 +2651,20 @@ namespace StockPool
         {
             if (_bootOverlay != null) _bootOverlay.HideOverlay();
             ShowSystemLog();
+        }
+
+        /// <summary>先等后端 stdout 的 Uvicorn 监听横幅，再给事件循环 0.7 秒稳定窗口。</summary>
+        private static void WaitListenBanner(ServiceItem svc, int seconds)
+        {
+            // 外部已运行但首轮 Probe 超时时不该干等 stdout（拿不到别人子进程的输出）。
+            if (!svc.Owned && Probe(svc.HealthUrl, 500)) { Thread.Sleep(700); return; }
+            for (int i = 0; i < seconds * 4; i++)
+            {
+                if (svc.ListenBannerSeen) break;
+                if (!svc.Owned && Probe(svc.HealthUrl, 500)) break;
+                Thread.Sleep(250);
+            }
+            if (svc.ListenBannerSeen || Probe(svc.HealthUrl, 500)) Thread.Sleep(700);
         }
 
         /// <summary>轮询健康检查直到就绪或超时；返回是否就绪。</summary>

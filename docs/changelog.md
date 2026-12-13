@@ -6,6 +6,10 @@
 
 ### 新增
 
+- **启动器等待 Uvicorn 监听横幅后再探活**（`launcher/StockPoolLauncher.cs`）：后端 stdout 出现
+  `Uvicorn running on` 后才开始 `/health` 轮询，并给 Windows asyncio 0.7 秒稳定窗口，
+  规避 Windows Proactor 在监听最初瞬间 accept 到取消连接时抛 `WinError 64` 并关闭监听 socket 的问题。
+  45 秒提示文案未改。
 - **集中度规则改为稳健综合评分**：删除“前 5 大盈利票占正收益 >80% 硬门槛”，改为同批相对比较
   剔除前 5 大后的收益下降幅度 / 剩余收益，并综合夏普、回撤、单笔期望、成本、笔数；
   避免 `80.6% vs 79.9%` 这类阈值过拟合。`.codebuddy/rules/report-analysis.md` 与
