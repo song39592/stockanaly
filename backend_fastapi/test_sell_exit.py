@@ -350,6 +350,17 @@ class TestSellExitRequestResolver(unittest.TestCase):
         with self.assertRaises(ValueError):
             _resolve_sell_exit("unsupported", True, True, 10, 10, False)
 
+    def test_take_profit_up_to_500_stop_loss_still_100(self):
+        """止盈上限 500%、止损仍 100%；两侧都按 5% 步进。"""
+        _, _, _, tp, sl, _ = _resolve_sell_exit(
+            "on", True, True, 500, 100, False)
+        self.assertAlmostEqual(tp, 5.0)
+        self.assertAlmostEqual(sl, 1.0)
+        with self.assertRaises(ValueError):       # 止盈超上限
+            _resolve_sell_exit("on", True, False, 505, 10, False)
+        with self.assertRaises(ValueError):       # 止损仍卡 100
+            _resolve_sell_exit("on", False, True, 10, 105, False)
+
     def test_disabled_side_threshold_is_not_validated(self):
         """关闭侧即使传了非法阈值也不阻断；启用侧仍按 5% 步进校验。"""
         _, tp_on, sl_on, _, sl, _ = _resolve_sell_exit(

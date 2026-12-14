@@ -319,7 +319,10 @@ def _resolve_sell_exit(value: str | None, take_profit_on: bool,
         tp_on = True if take_profit_on is None else bool(take_profit_on)
         sl_on = True if stop_loss_on is None else bool(stop_loss_on)
 
-    def _fraction(raw, name: str, default: float, *, strict: bool) -> float:
+    def _fraction(raw, name: str, default: float, *, strict: bool,
+                  max_pct: float) -> float:
+        # 上限按侧区分：止盈放开到 500%（看翻倍后收益曲线拐点），止损仍 100%。
+        # 引擎层本无上界（stats.py 只校验有限正数），这里只是路由入口守卫。
         if raw is None:
             return float(default)
         try:
@@ -328,16 +331,16 @@ def _resolve_sell_exit(value: str | None, take_profit_on: bool,
             if strict:
                 raise ValueError(f"{name} 必须是数字百分数（5 = 5%）") from None
             return float(default)
-        if not math.isfinite(pct) or not (0 < pct <= 100):
+        if not math.isfinite(pct) or not (0 < pct <= max_pct):
             if strict:
-                raise ValueError(f"{name} 必须在 0~100 之间（5 = 5%）")
+                raise ValueError(f"{name} 必须在 0~{max_pct:g} 之间（5 = 5%）")
             return float(default)
         if strict and abs(pct / 5.0 - round(pct / 5.0)) > 1e-9:
             raise ValueError(f"{name} 按 5% 步进设置，收到 {pct}")
         return pct / 100.0
 
-    tp = _fraction(take_profit, "止盈阈值", 0.10, strict=tp_on)
-    sl = _fraction(stop_loss, "止损阈值", 0.10, strict=sl_on)
+    tp = _fraction(take_profit, "止盈阈值", 0.10, strict=tp_on, max_pct=500.0)
+    sl = _fraction(stop_loss, "止损阈值", 0.10, strict=sl_on, max_pct=100.0)
     return mode, tp_on, sl_on, tp, sl, bool(cooldown)
 
 
