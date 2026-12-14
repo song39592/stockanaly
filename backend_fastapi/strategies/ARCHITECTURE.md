@@ -92,8 +92,8 @@ stats.py      ⑥ hfq 收盘价 → 净值曲线与指标（与策略无关）
 
 | 文件 | 角色 | 职责 | 允许依赖 |
 | --- | --- | --- | --- |
-| `data.py` | **数据层** | `load_bars(codes, fields) -> {code: DataFrame}`、`list_universe_codes(universe_mode)`、`load_bars_raw_for(codes)`；原始分类数据 `load_names()` / `load_listing_dates()`（**交易所公布的真实上市日**）/ `earliest_bar_dates()`（**仅作兜底**，不是上市日）/ `market_caps_at(as_of)`（**区间起点口径**，PIT —— 市值只有这一份口径，别再另写「最新市值」）；取数走 **`kline_service`**（全项目唯一的「取数 + 周期合样」出口）；包内**唯一**允许 `import price_store` 的地方 | `kline_service`、`price_store` |
-| `universe.py` | **股票池层** | `build_detail(spec)` 按规则（板块前缀/ST/上市日/市值）把基池筛成回测代码**并回传每项剔除只数与口径说明**；**注入判定的唯一口径**：`filter_available(codes, start, end)`（区间内根数 < `MIN_BARS` → 不可注入）、`resolve_window` / `resolve_lookback_window`（实际取数区间）；`summary(spec)` 给前端预览（= 剔除特征 + 注入判定，数字与实跑一致）；**小型键值缓存**（最多 8 种范围），范围不变直接复用；**不依赖 backtest** | `data` |
+| `data.py` | **数据层** | `load_bars(codes, fields) -> {code: DataFrame}`、`list_universe_codes(universe_mode)`、`load_bars_raw_for(codes)`；原始分类数据 `load_names()` / `load_listing_dates()`（**交易所公布的真实上市日**）/ `load_delist_events()`（应用端静态退市表，只读一次）/ `earliest_bar_dates()`（**仅作兜底**，不是上市日）/ `market_caps_at(as_of)`（**区间起点口径**，PIT —— 市值只有这一份口径，别再另写「最新市值」）；取数走 **`kline_service`**（全项目唯一的「取数 + 周期合样」出口）；包内**唯一**允许 `import price_store` 的地方 | `kline_service`、`price_store` |
+| `universe.py` | **股票池层** | `build_detail(spec)` 按规则（板块前缀/ST/上市日/市值/退市）把基池筛成回测代码**并回传每项剔除只数与口径说明**；**注入判定的唯一口径**：`filter_available(codes, start, end)`（区间内根数 < `MIN_BARS` → 不可注入）、`resolve_window` / `resolve_lookback_window`（实际取数区间）；`summary(spec)` 给前端预览（= 剔除特征 + 注入判定，数字与实跑一致）；**小型键值缓存**（最多 8 种范围），范围不变直接复用；**不依赖 backtest** | `data` |
 | `base.py` | **契约层** | `@strategy` / `ParamSpec` / `Signal` / `StrategyContext`；`run()` 调策略、`signals_to_positions()` 信号→权重序列、**`diff_trades()` 权重→流水** | `data`（仅类型）、`pandas` |
 | `stats.py` | **统计引擎** | 目标权重序列 + hfq 收盘价 → 净值与指标；raw OHLCV → 可行性指标；**与策略完全解耦** | 仅 `numpy/pandas`、`core.limit_price`（涨跌停口径的唯一实现） |
 | `backtest.py` | **编排层** | 股票池 `codes` → 策略信号 → 统计，串起来并规范化返回（**不感知范围规则**：注入判定与取数区间都问 `universe`） | `data/base/stats/universe` |
@@ -115,7 +115,7 @@ codes, detail = universe.build_detail(spec)   # detail 含每项剔除只数与�
 
 - 规则按「**排除**」语义：基池 = `data.list_universe_codes()`，勾选的特征从基池剔除；
   各特征独立计算取并集。
-- 🔴 **外部数据（ST 名称名单 / 上市日表）取不到 / 覆盖不足 → 中止，不静默降级**
+- 🔴 **外部数据（ST 名称名单 / 上市日表 / 退市事件表）取不到 / 覆盖不足 → 中止，不静默降级**
   （`universe.ScopeDataUnavailable` → HTTP 400 + 可操作提示：取消该剔除项或恢复网络）。
   「取不到」= **不知道**，不等于「没有」—— 静默降级会让报告的「剔除明细」看起来像
   「本来就没有 ST」，口径指纹也算不出差别。
@@ -135,6 +135,17 @@ codes, detail = universe.build_detail(spec)   # detail 含每项剔除只数与�
   本地快照（2026-11-20）→ ST 剔 **211** 只（差的 16 只是快照之后**撤销**了 ST 的）
   → 池子真的不同 → 故 `SPEC_VERSION` 从 `2026-11-20.a` bump 到 `2026-11-23.a`
   （旧口径报告一律视为旧口径，不可直接对比）。
+- 🆕 **退市事件表 = 应用端静态表，两个用途**（2026-12-14.a / .b 起）。
+  表在 `app/delist_events/delist_events.json`（沪深交易所公开接口生成，371 只），
+  随客户端整目录分发；后端**只读这一份、不另建数据库副本**，缺表/坏表 → 中止
+  （`SPEC_VERSION` 2026-12-14.a）。
+  用途一：当前名已改成「XX退」的票，用表中**退市时名称**恢复 ST/\*ST 判定
+  （修复「摘帽改名 → 池子从 3928 变 3946」的漂移，修正只数落盘）。
+  用途二：独立 `delist` 剔除项（`exclude` 第 9 位，2026-12-14.b）——
+  **`delist_date ≤ 判定基准日（区间起点）`才剔**；区间中途才退市的票保留到行情
+  自然结束，不用未来信息提前删掉它当时还在交易的行情。
+  单次回测无论只勾退市、还是同时勾 ST，来源/指纹只落盘一份（`delist_meta`）；
+  日期无法解析的行计数落盘（`delist_bad_date`），不悄悄按「未退市」放行。
 - 🆕 **上市日 = 交易所公布的真实上市日**（2026-11-20.a 起）。
   旧口径用「库里最早日K」近似 —— 那只是**本地下载起点**（2021-08-02），
   实测 5601 只里 **4283 只**的「最早日K」= 那天（连 `000001` / `600519` 都算那天上市），
@@ -184,6 +195,7 @@ codes, avail = universe.filter_available(codes, start, end) # 注入判定（唯
 | 微盘股 | 区间起点当日的总市值（收盘价取该日前最近一个交易日） | 价格已回到区间起点 ✅；**股本只有当前值**（数据源不提供历史股本）⚠️ |
 | 新股 / 次新股 | **交易所公布的真实上市日**距**区间起点**的天数 | 基准日已回到区间起点 ✅；上市日是**真实主数据**（非近似）✅；少数不在交易所当前上市表的票（已退市等）走「库里最早日K」**保守兜底**（偏多剔）⚠️ |
 | ST / \*ST | **本地名称快照**（`stock_meta`，覆盖不足才联网补） | 🔴 **是** —— 数据源不提供历史 ST 名单，无法还原历史 |
+| 退市 | 应用端退市事件表的 `delist_date ≤ 区间起点` | 否 —— 只用基准日已生效的事件；中途退市的票保留到行情自然结束 ✅ |
 | 创业板 / 科创板 / 北交所 | 代码前缀 | 否 |
 
 🔴 **前视偏差必须显式声明**（`scope.warnings` + 预览气泡）：

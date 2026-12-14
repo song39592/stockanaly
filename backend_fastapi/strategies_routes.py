@@ -126,7 +126,7 @@ class BacktestRequest(BaseModel):
     params: dict = {}
     codes: list[str] = []        # 自定义代码；为空且 use_all=True 时取全部本地
     use_all: bool = False        # True → 股票池 = 本地全部已下载股票
-    exclude: list[str] = []      # 回测范围「排除特征」：chinext/star/bse/st/star_st/ipo/sub_new/micro
+    exclude: list[str] = []      # 回测范围「排除特征」：chinext/star/bse/st/star_st/ipo/sub_new/micro/delist
     start: Optional[str] = None
     end: Optional[str] = None
     window: Optional[int] = None   # 最近 N 个交易日（给了则覆盖 start/end，用于「近期成果」）

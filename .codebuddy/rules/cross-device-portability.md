@@ -88,12 +88,12 @@ function Test-Cmd {
 ## 七、部署纪律：只换 exe 等于没换
 
 - exe 之外还有必须同步更新的文件。**分发单元**（目标设备要能直接跑，缺一不可）：
-  - `stockpool.exe`（发布版）
-  - `launcher\install_env.ps1`（环境安装脚本；exe 之外，必须同步更新）
+  - `stockpool.exe`
+  - `launcher\install_env.ps1`（安装脚本）
+  - `app\delist_events\`
   - `backend_fastapi\`（含 `requirements.txt`）
   - `agent_dsh\`（AI 服务）
-- 改了 `launcher\*` 下的脚本或后端入口，**必须让目标设备重新拷贝整个目录**，
-  并在交付说明里写清这一点 —— **只换 exe 不换脚本等于没换**。
+- 改 `launcher\*` / 后端入口 → 目标设备重拷整目录（换 exe 无效）。
 - **换设备不用人工跑命令**：启动时依赖检查通过后，启动器会补跑一次
   `install_env.ps1 -ConfigOnly`，自愈运行期产物里残留的旧机器绝对路径
   （`.env` 的 `DATA_DIR` / `DATA_SECRET_SEALED`、embeddable Python 的 `._pth`、dsh 插件路径）。

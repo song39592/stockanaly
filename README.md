@@ -91,6 +91,8 @@ stockanaly/                        # 项目根目录
 │   ├── Http.cs / J.cs / Palette.cs / AsyncKit.cs / UiKit.cs / GridKit.cs / ...
 │   ├── build_exe.bat              #   编译脚本（显式源文件清单，无通配符）
 │   └── install_env.ps1            #   环境安装脚本（带 # INTEGRITY 标记）
+├── app/delist_events/             # 应用端静态数据：退市事件表（后端只读；整目录分发）
+│   └── delist_events.json
 ├── frontend/                      # 按页面分目录，每个目录下都是 index.html
 │   ├── home/                      #   股票池追踪（主页面）
 │   ├── chip-scr/                  #   SCR 选股

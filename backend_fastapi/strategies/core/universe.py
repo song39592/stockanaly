@@ -26,14 +26,17 @@
   · 新股/次新股 → **交易所公布的真实上市日**距**区间起点**的天数（回测当时视角）；
   · ST/*ST → **当前**名称名单（**本地主数据表 `stock_meta` 快照**，零网络；
     覆盖不足时才联网补 akshare 全市场表）—— 数据源无历史名单 → 前视偏差，
-    **必须显式声明**（含快照时刻）；
+    **必须显式声明**（含快照时刻）；名称已被改成「XX退」的票，改用客户端
+    `app/delist_events/delist_events.json` 里**退市时名称**做 ST 判定，并记下修正只数；
+  · 退市 → **delist_date ≤ 判定基准日**才剔除（point-in-time，不用未来信息）；
+    区间中途才退市的票保留到行情自然结束，不提前删；
   · 板块 → 代码前缀（与时间无关）。
 「每项剔除了多少只」必须回传并写进报告 —— 否则读者无从判断这个净值跑在什么样本上。
 
 ## 注入判定（**该不该注入给策略 / 什么区间能注入**）
 「这只票能不能注入给策略、在什么区间内能注入」是**一个**问题、一个答案，
 所以判定只在本文件做：
-  · 剔除特征（板块 / ST / 新股 / 次新股 / 微盘）→ `_apply_exclusions`；
+  · 剔除特征（板块 / ST / 新股 / 次新股 / 微盘 / 退市）→ `_apply_exclusions`；
   · 区间内行情够不够（根数 < `MIN_BARS` 算不出信号）→ `filter_available`；
   · 「实际取哪段区间」（短窗口要向前预热、推荐页要回看）→ `resolve_window` /
     `resolve_lookback_window`。
@@ -53,13 +56,13 @@ import time
 from . import data
 
 # 与前端约定的排除特征键
-CATEGORIES = ("chinext", "star", "bse", "st", "star_st", "ipo", "sub_new", "micro")
+CATEGORIES = ("chinext", "star", "bse", "st", "star_st", "ipo", "sub_new", "micro", "delist")
 
 # 特征 → 中文名（预览与报告共用一份，别各处手写）
 FEATURE_LABELS = {
     "chinext": "创业板", "star": "科创板", "bse": "北交所",
     "st": "ST", "star_st": "*ST", "ipo": "新股", "sub_new": "次新股",
-    "micro": "微盘股",
+    "micro": "微盘股", "delist": "退市",
 }
 
 # **只能用「当前状态」判定**的特征：数据源不提供历史 ST 名单，
@@ -139,7 +142,13 @@ _cache: dict = {}             # key -> (codes, base_count, at, detail)
 #   所以旧口径产出的报告一律视为**旧口径**，不可与新报告直接对比。
 #   配套落盘：`st_names.source`（来源）/ `st_names.updated_at`（快照时刻），
 #   池子指纹新增 `st_src` / `st_at` → 同口径不同来源一眼可辨。
-SPEC_VERSION = "2026-11-23.a"
+# 2026-12-14.a：ST 判定接入**客户端退市事件表** `app/delist_events/delist_events.json`。
+#   退市票当前名称已改成「XX退」→ 不再含 ST/*ST，旧口径会把它们当成非 ST 放进来
+#   （实测池子 3928→3946 只）。现在用退市时名称修正这类票，并把来源/指纹落盘。
+#   该文件随客户端整目录分发，后端只读、不另建数据库副本；缺表/坏表 → 中止。
+# 2026-12-14.b：新增独立 `delist` 剔除项——delist_date ≤ 基准日才剔；
+#   中途退市的票保留到行情自然结束。旧报告没有该剔除项，不可直接比。
+SPEC_VERSION = "2026-12-14.b"
 
 
 def spec_signature() -> str:
@@ -164,6 +173,7 @@ def spec_signature() -> str:
         f"FWD={','.join(_FORWARD_LOOKING)}",
         "ASOF=start",
         "LISTING=exchange_listing_date",
+        "DELIST=client_delist_events_v1",
     ])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
@@ -272,7 +282,9 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
     判定口径（关键）：
       · 微盘股 → **区间起点**的总市值（point-in-time），不是「今天的市值」；
       · 新股/次新股 → 上市日距**区间起点**的天数；
-      · ST/*ST → **当前**名称名单（本地主数据表快照，无历史名单 → 前视偏差，须声明）。
+      · ST/*ST → **当前**名称名单（本地主数据表快照，无历史名单 → 前视偏差，须声明）；
+      · 退市 → 退市事件表的 `delist_date ≤ 判定基准日` 才剔；中途才退市的票保留，
+        不用未来信息把它区间内还在交易的行情提前删掉。
     """
     ex = set(spec.get("exclude") or [])
     if not ex:
@@ -289,6 +301,27 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
     st_covered: int = 0
     st_meta: dict = {}                # ST 名单来源 / 快照时刻（用到才填）
     listing_meta: dict = {}          # 上市日来源 / 覆盖率 / 兜底只数（用到才填）
+    delist: dict = {}
+    dstatus: dict = {}
+    delist_meta: dict = {}
+    if ex & {"st", "star_st", "delist"}:
+        # ST 名称修正与「剔除退市」共用同一份应用端静态表，只读一次。
+        delist = data.load_delist_events(base)
+        dstatus = data.delist_source_status()
+        if not dstatus.get("ok"):
+            raise ScopeDataUnavailable(
+                "本次范围需要应用端退市事件表 "
+                "（app/delist_events/delist_events.json），取不到"
+                f"（{dstatus.get('error') or '未知原因'}）。已中止回测 —— "
+                "退市票当前名已从 ST/*ST 改成「XX退」，且「剔除退市」也无法按日期判定。\n"
+                "→ 下一步：(1) **重新拷贝整个项目目录**（只换 exe 不会带这张表）；"
+                "(2) 在回测范围里取消『剔除 ST / *ST / 退市』再跑。"
+            )
+        delist_meta = {
+            "delist_source": dstatus.get("source"),
+            "delist_generated_at": dstatus.get("generated_at"),
+            "delist_fingerprint": dstatus.get("fingerprint"),
+        }
 
     def _hit(feature: str, codes) -> None:
         if codes:
@@ -301,7 +334,7 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
             _hit(feat, [c for c in base if _board_key(c) == feat])
 
     # ST / *ST：名称（**本地主数据表 `stock_meta` 优先**，覆盖不足才联网补）——
-    # **当前**名单，无法还原历史
+    # **当前**名单，无法还原历史；退市票另用客户端退市事件表里的「退市时名称」修正。
     if ex & {"st", "star_st"}:
         # ⚠️ 顺序要紧：**先取**（取数失败会把原因记进 `names_source_status`），
         #    再判可用性 —— 反过来会得到「未知原因」，等于没告诉用户到底怎么了。
@@ -334,6 +367,8 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
         # 判定依据是**哪份表、什么时候的快照** → 必须落进报告：
         # 本地快照最多滞后一天，读者要能看见这个滞后（旧口径每次联网取，
         # 没有「快照时刻」这回事 → 口径变了，指纹也要跟着变）。
+        # 退市事件表的来源/指纹只写进 delist_meta 一份（ST 修正与退市剔除共用同一张表），
+        # 别在 st_meta 里再抄一份 —— 两处迟早分叉，报告里会出现两个不同来源。
         st_meta = {
             "st_name_source": status.get("source"),
             "st_name_updated_at": status.get("updated_at"),
@@ -341,15 +376,50 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
         }
         hit_st: list[str] = []
         hit_star_st: list[str] = []
+        delist_hit = 0
+        delist_name_fix = 0
         for code in base:
             nm = names.get(code) or ""
+            de = delist.get(code) or {}
+            if de:
+                delist_hit += 1
+                at_delist = de.get("name") or ""
+                # 当前名已改成「XX退」/空，但退市时名称仍带 ST → 用退市时名称，
+                # 避免「摘帽后改名 → 池子突然多几只」的口径漂移（仍是未来信息，
+                # 报告里按 st_names.source 显式声明）。
+                if ("退" in nm or not nm) and ("ST" in at_delist or "*ST" in at_delist):
+                    nm = at_delist
+                    delist_name_fix += 1
             if "*ST" in nm:
                 if "star_st" in ex:
                     hit_star_st.append(code)
             elif "ST" in nm and "st" in ex:
                 hit_st.append(code)
+        st_meta["delist_hit"] = delist_hit
+        st_meta["delist_name_fix"] = delist_name_fix
         _hit("st", hit_st)
         _hit("star_st", hit_star_st)
+
+    # 退市：只用**判定基准日（区间起点）已生效**的退市事件 —— delist_date ≤ as_of。
+    # 区间中途才退市的票**保留**：它起点时还在交易，提前删掉等于用了未来信息；
+    # 退市日之后本就没有行情，由取数/成交自然结束，不需要靠剔池子表达。
+    if "delist" in ex:
+        hit_delist: list[str] = []
+        bad_date = 0
+        for code in base:
+            de = delist.get(code) or {}
+            if not de:
+                continue
+            d_date = _parse_date(de.get("delist_date"))
+            if d_date is None:
+                # 日期不可解析 = 这只票「不知道是否基准日前已退市」。表整体可用，
+                # 但坏行必须落进报告，不能悄悄按「未退市」放行。
+                bad_date += 1
+                continue
+            if d_date <= as_of_d:
+                hit_delist.append(code)
+        _hit("delist", hit_delist)
+        delist_meta["delist_bad_date"] = bad_date
 
     # 新股 / 次新股：**交易所公布的真实上市日**距**区间起点**多少天。
     #
@@ -435,6 +505,9 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
         extra.update(st_meta)
     if listing_meta:
         extra.update(listing_meta)
+    if delist_meta:
+        # 只勾「剔除退市」也要落盘来源/指纹 —— 否则报告里没人知道按哪张表判的。
+        extra.update(delist_meta)
     return [c for c in base if c not in drop], dropped, extra
 
 
@@ -512,7 +585,7 @@ def build_detail(spec: dict, force: bool = False) -> tuple[list[str], dict]:
     明细含：基池/剔除后数量、**每项剔除只数**、判定基准日 as_of、
     以及哪些特征只能用「当前状态」判定（含前视偏差）。
 
-    ⚠️ 本函数只管**剔除特征**（ST / 板块 / 新股 / 微盘）。
+    ⚠️ 本函数只管**剔除特征**（ST / 板块 / 新股 / 微盘 / 退市）。
     「区间内行情够不够 → 能不能注入」（`filter_available`）**不在这里**：
     它要按**实际取数区间**判，而那个区间在运行时才定（短窗口要向前预热、
     推荐页要回看）—— 由编排层在定下区间后调用 `filter_available`，
@@ -532,6 +605,7 @@ def build_detail(spec: dict, force: bool = False) -> tuple[list[str], dict]:
     ex = sorted(set(spec.get("exclude") or []))
     as_of_d = _as_of_date(spec)
     st_status = data.names_source_status()
+    d_status = data.delist_source_status()
     detail = {
         "base_count": len(base),
         "filtered_count": len(codes),
@@ -555,6 +629,12 @@ def build_detail(spec: dict, force: bool = False) -> tuple[list[str], dict]:
                      "updated_at": st_status.get("updated_at"),
                      "age_hours": st_status.get("age_hours"),
                      "used": bool(set(ex) & {"st", "star_st"})},
+        # 退市事件表（客户端静态文件）：来源/指纹落盘 → 两份报告口径是否一致一眼可辨。
+        "delist_events": {"ok": bool(d_status.get("ok")), "size": d_status.get("size"),
+                          "source": d_status.get("source"),
+                          "generated_at": d_status.get("generated_at"),
+                          "fingerprint": d_status.get("fingerprint"),
+                          "used": bool(set(ex) & {"st", "star_st", "delist"})},
     }
     detail.update(extra or {})
     # ---- 池子**结果**指纹：补 `spec_signature` 只压常量的缺口 -------------------
@@ -575,6 +655,10 @@ def build_detail(spec: dict, force: bool = False) -> tuple[list[str], dict]:
         f"st_cov={extra.get('st_name_coverage', '')}",
         f"st_src={st_status.get('source', '')}",
         f"st_at={st_status.get('updated_at', '')}",
+        f"delist_ok={1 if d_status.get('ok') else 0}",
+        f"delist_fp={d_status.get('fingerprint', '')}",
+        f"delist_fix={extra.get('delist_name_fix', 0)}",
+        f"delist_bad={extra.get('delist_bad_date', 0)}",
         f"listing_src={extra.get('listing_date_source', '')}",
         f"listing_cov={extra.get('listing_date_coverage', '')}",
         f"listing_fb={extra.get('listing_date_fallback', '')}",
@@ -633,6 +717,13 @@ def scope_note(detail: dict) -> str:
     if cov is not None and cov < 1.0:
         parts.append(f"⚠️ ST 名称名单只覆盖 {cov:.1%} → 未覆盖的票**未参与 ST 判定**"
                      f"（按非 ST 处理）")
+    if base is not None:
+        # 自定义代码池没做特征剔除 → 整段略去（别拿它当「基池 None 只」糊弄读者）
+        if "delist" in ex:
+            parts.append("退市剔除只按 **delist_date ≤ 区间起点** 判定；区间中途才退市的票"
+                         "**保留到行情自然结束**（不用未来信息提前删）")
+        else:
+            parts.append("退市 **未剔除**（本次未勾选该特征；退市票行情按其自然结束）")
     if ex & {"st", "star_st"}:
         # 名单**来源**与**快照时刻**必须写出来：ST 判定依据的是哪份表、什么时候的快照。
         # 本地快照最多滞后一天 → 滞后要在报告里看得见（不是「取不到」，是「旧」）。
@@ -645,6 +736,19 @@ def scope_note(detail: dict) -> str:
             if age is not None and age > 24:
                 seg.append(f"⚠️ 快照已 **{age:.0f} 小时**未更新 → ST 状态可能滞后")
         parts.append("；".join(seg))
+    if ex & {"st", "star_st", "delist"}:
+        # 退市表既用于 ST 名称修正、也用于独立的退市剔除 → 来源/指纹只在这里写一次。
+        dl = detail.get("delist_events") or {}
+        dl_seg = [f"退市事件表来源：{dl.get('source') or '未知'}"]
+        if dl.get("generated_at"):
+            dl_seg.append(f"取数日 {dl['generated_at']}")
+        fix = detail.get("delist_name_fix") or 0
+        if fix:
+            dl_seg.append(f"{fix} 只退市票按**退市时名称**判定 ST（当前名已改成『XX退』）")
+        bad = detail.get("delist_bad_date") or 0
+        if bad:
+            dl_seg.append(f"⚠️ {bad} 只退市日期无法解析 → 未参与退市剔除（按未退市处理）")
+        parts.append("；".join(dl_seg))
     if ex & {"ipo", "sub_new"}:
         # 上市日来源必须说清楚：真实上市日 vs 兜底 vs 完全未知，三种情况读者要能分开看。
         src = detail.get("listing_date_source")

@@ -6,6 +6,21 @@
 
 ### 新增
 
+- **应用端退市事件表接入 ST 判定**（`app/delist_events/delist_events.json` +
+  `strategies/core/data.py` + `strategies/core/universe.py`）：表由沪深交易所公开接口生成
+  （沪 163 行、深终止 214 行，去重后 **371 只**；深交所暂停上市当前为空表），
+  随客户端整目录分发；后端只读这一份 JSON，**不另建数据库副本**。
+  ST/\*ST 判定遇到「当前名已改成 XX退」的票，改用表中**退市时名称**，消除
+  「摘帽改名 → 池子从 3928 变 3946」的口径漂移；缺表/坏表直接中止并提示重拷目录。
+  `SPEC_VERSION` 2026-11-23.a → **2026-12-14.a**，`spec_signature` /
+  `pool_signature` 纳入退市表指纹与修正只数，旧报告不可直接比。
+  历史 ST/\*ST 生效区间表仍未做，已记入 `todo/backlog.md` 第 5 条。
+- **回测范围新增独立「剔除退市」**（`launcher/StrategyPage.cs` + `strategies/core/universe.py`）：
+  勾选后按应用端退市事件表判定 **`delist_date ≤ 判定基准日（区间起点）`** 才剔；
+  区间中途才退市的票**保留到行情自然结束**，不用未来信息提前删掉它还在交易的行情。
+  勾选框排在 8 个原选项之后，`scope_exclude` 从 8 位扩到 9 位、旧 8 位配置继续可读。
+  单独勾退市也会落盘退市表来源/指纹，表缺失/损坏 → HTTP 400 中止并提示重拷整目录。
+  `SPEC_VERSION` 2026-12-14.a → **2026-12-14.b**；旧报告无该剔除项，不可直接比。
 - **启动器等待 Uvicorn 监听横幅后再探活**（`launcher/StockPoolLauncher.cs`）：后端 stdout 出现
   `Uvicorn running on` 后才开始 `/health` 轮询，并给 Windows asyncio 0.7 秒稳定窗口，
   规避 Windows Proactor 在监听最初瞬间 accept 到取消连接时抛 `WinError 64` 并关闭监听 socket 的问题。

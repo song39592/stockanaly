@@ -35,8 +35,9 @@ namespace StockPool
         private readonly List<StParamEditor> _stParamEditors = new List<StParamEditor>();
 
         // ② 回测范围：基池=全部本地已下载股票，勾选即「排除」该特征
-        private CheckBox _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro;
-        // 股票池筛选记忆：8 位 mask（1=剔除），持久化到 settings.ini 的 scope_exclude
+        private CheckBox _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro, _stExDelist;
+        // 股票池筛选记忆：9 位 mask（1=剔除），持久化到 settings.ini 的 scope_exclude；
+        // 旧 8 位 mask 仍可读（末位按「不剔除」处理），新增位固定排在第 9 位，不能插队
         private string _stScopeMask = "";
         private bool _stScopeLoading;
         private TextBox _stComm;
@@ -83,7 +84,7 @@ namespace StockPool
         {
             { "chinext", "创业板" }, { "star", "科创板" }, { "bse", "北交所" },
             { "st", "ST" }, { "star_st", "*ST" }, { "ipo", "新股" },
-            { "sub_new", "次新股" }, { "micro", "微盘股" },
+            { "sub_new", "次新股" }, { "micro", "微盘股" }, { "delist", "退市" },
         };
         private WheelValueBox _stCapital;
         private int _stLocalCodeCount;
@@ -570,7 +571,8 @@ private void StRefreshCurStrategy()
             _stExChiNext = ExChk("剔除创业板"); _stExStar = ExChk("剔除科创板"); _stExBse = ExChk("剔除北交所");
             _stExSt = ExChk("剔除ST"); _stExStarSt = ExChk("剔除*ST");
             _stExIpo = ExChk("剔除新股"); _stExSubNew = ExChk("剔除次新股"); _stExMicro = ExChk("剔除微盘股");
-            foreach (var cb in new[] { _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro })
+            _stExDelist = ExChk("剔除退市");
+            foreach (var cb in new[] { _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro, _stExDelist })
                 cb.CheckedChanged += delegate
                 {
                     if (_stScopeLoading) return;
@@ -578,7 +580,7 @@ private void StRefreshCurStrategy()
                     StSaveScopePrefs();        // 记住本次筛选，下次启动默认沿用
                     StScopePreview();
                 };
-            exRow.Controls.AddRange(new Control[] { _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro });
+            exRow.Controls.AddRange(new Control[] { _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro, _stExDelist });
             AddRow(b, Row(exRow));
             AddRow(stack, g1);
 
@@ -725,20 +727,20 @@ private void StRefreshCurStrategy()
             StLoadScopePrefs();      // 恢复上次的股票池筛选
         }
 
-        /// <summary>当前 8 个排除勾选拼成 mask（如 "10100010"）。</summary>
+        /// <summary>当前 9 个排除勾选拼成 mask（如 "101000100"）；末位 = 剔除退市。</summary>
         private string StScopeMask()
         {
-            var cbs = new[] { _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro };
+            var cbs = new[] { _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro, _stExDelist };
             var sb = new StringBuilder();
             foreach (var cb in cbs) sb.Append(cb != null && cb.Checked ? '1' : '0');
             return sb.ToString();
         }
 
-        /// <summary>把 mask 应用到 8 个勾选；不足的位按「不剔除」处理。</summary>
+        /// <summary>把 mask 应用到 9 个勾选；不足的位（含旧 8 位 mask 的末位）按「不剔除」处理。</summary>
         private void StApplyScopeMask(string mask)
         {
             string m = (mask ?? "").Trim();
-            var cbs = new[] { _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro };
+            var cbs = new[] { _stExChiNext, _stExStar, _stExBse, _stExSt, _stExStarSt, _stExIpo, _stExSubNew, _stExMicro, _stExDelist };
             _stScopeLoading = true;
             try
             {
@@ -1735,6 +1737,7 @@ private void StRefreshCurStrategy()
             if (_stExIpo != null && _stExIpo.Checked) ex.Add("ipo");
             if (_stExSubNew != null && _stExSubNew.Checked) ex.Add("sub_new");
             if (_stExMicro != null && _stExMicro.Checked) ex.Add("micro");
+            if (_stExDelist != null && _stExDelist.Checked) ex.Add("delist");
             return ex;
         }
 

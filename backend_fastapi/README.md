@@ -64,6 +64,11 @@ GET  /api/strategies/universe/summary → 回测范围预览（基池/剔除后�
                                        ⚠️ 勾了「剔除 ST/*ST」但名称名单**取不到 / 覆盖不足**时
                                        → **HTTP 400 + 可操作提示**（取消该剔除项或恢复网络），
                                        不会静默降级成「一只没剔」（见 universe.ScopeDataUnavailable）
+                                       `exclude` 可选值：chinext / star / bse / st / star_st /
+                                       ipo / sub_new / micro / **delist**（剔除退市）；
+                                       delist 按 `delist_date ≤ 区间起点` 判定，中途退市的票
+                                       保留到行情自然结束；表取自客户端
+                                       `app/delist_events/delist_events.json`，缺表/坏表同样 400。
 POST /api/strategies/backtest      → 回测结果（含 metrics / per_stock / **trades 逐笔成交明细** /
                                        trades_total / trades_truncated）
 GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/recommend/progress

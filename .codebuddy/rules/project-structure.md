@@ -36,6 +36,9 @@ launcher/              36 个 .cs → 一个 exe（stockpool.exe）
   build_exe.bat（**编译源文件清单的权威**，显式列 .cs、无通配符）/ install_env.ps1（带 # INTEGRITY 标记）
   test-launcher-conventions.ps1（静态约定自检，退出码 0 = 通过）
 
+app/delist_events/      应用端静态数据（整目录分发）
+  delist_events.json    退市表（只读）
+
 backend_fastapi/
   main.py              入口：单实例锁 → 迁移/建表/指纹/签名 → 容错挂载 11 组路由 → /health
   apiutil.py           统一错误体 {ok, detail, error:{code,message}}（全仓生效）
@@ -59,9 +62,8 @@ agent_dsh/             plugins/（bull-http 网关 + bull-store 共享状态 + 2
 scripts/               check-docs.ps1 —— 文档一致性自检（链接 / 路径 / API 前缀 / 规则区预算）
 ```
 
-**转发壳**：`config.py` / `db.py` / `price_store.py` … 共 39 个顶层文件是
-`core/` 与 `features/` 的别名。用 `sys.modules` 别名而非 `import *` 是必须的——
-私有名不会被 `import *` 导出，且 `patch.object(config, ...)` 打在副本上会**补丁静默失效**。
+**转发壳**：顶层 39 个别名文件是 `core/` / `features/` 的 `sys.modules` 别名，
+不是实现；必须用别名的原因见 `backend-conventions.md` §一。
 
 ## 三、路由前缀速查（后端对外 HTTP）
 
@@ -105,6 +107,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 | 涨跌停幅度 / 涨停价 / 一字板 / **炸板**判定（统计层 + 策略层共用） | `core/limit_price.py` | `strategies/core/stats.py`（可行性判定 + 严格成交模型）、`strategies/jwzz_cross_safe.py`（跳过炸板买入）。⚠️ **别在策略里再抄一份涨停判定**；⚠️ 既存第二份：`features/stock/profile.py` 的涨停连板统计自带一份（**含北交所 30%**）→ 默认范围剔除北交所，回测不受影响；⚠️ **幅度按现行口径 → 历史 ST（5%）判不出涨停**，展开与实测数字见 `docs/engineering-standards.md` §四 |
 | 指标数值基准 | `indicators/_golden.json` | `test_indicators_golden.py` |
 | 回测范围口径（剔除规则 / 判定基准日 / 市值） | `strategies/core/universe.py` | `strategies_routes.py`（只调 `spec_from_request`） |
+| 退市事件 | `app/delist_events/` | `data.py`→`universe.py` |
 | 数据库表结构 | `docs/database.md` | 建表代码在 `core/db.py` / `core/price_store.py` |
 | 用户本地设置 | `launcher/UserSettings.cs` | `launcher/StockPoolLauncher.cs` |
 | 语义色调色板 | `launcher/Palette.cs` | `launcher/KLineChart.cs` 等 |
