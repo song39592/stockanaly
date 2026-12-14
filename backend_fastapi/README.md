@@ -59,11 +59,18 @@ GET  /api/strategies                  → 策略清单（含 params 规格；
 GET  /api/strategies/universe/summary → 回测范围预览（基池/剔除后只数 + 每项剔除只数 +
                                        **可注入只数**（= 实跑参与统计的只数）+ 口径说明）
                                        判定口径与字段含义详见 strategies/ARCHITECTURE.md「股票池层」
-                                       ST 名单取数：**本地主数据表 `stock_meta` 优先**（零网络、
-                                        离线可跑）；本地覆盖不足才联网补齐（只补缺口）
-                                       ⚠️ 勾了「剔除 ST/*ST」但名称名单**取不到 / 覆盖不足**时
-                                       → **HTTP 400 + 可操作提示**（取消该剔除项或恢复网络），
-                                       不会静默降级成「一只没剔」（见 universe.ScopeDataUnavailable）
+                                       ST/*ST 判定：**应用端区间表** `app/st_intervals/st_intervals.json`
+                                       （2431 段 / 1115 只，按 `start_date <= 基准日 < end_date`
+                                        取当天状态，point-in-time，不再用当前名单 → 无前视偏差）；
+                                       当前 `stock_meta` 名称快照**不参与判定、也不做交叉校验**（区间表为唯一口径）。
+                                       ⚠️ 区间表取不到 / 区间数不足 → **HTTP 400
+                                       + 可操作提示**（重拷目录 / 重跑生成脚本 / 取消该剔除项），
+                                       不会静默降级（见 universe.ScopeDataUnavailable）
+                                       `exclude` 可选值：chinext / star / bse / st / star_st /
+                                       ipo / sub_new / micro / **delist**（剔除退市）；
+                                       delist 按 `delist_date ≤ 区间起点` 判定，中途退市的票
+                                       保留到行情自然结束；表取自客户端
+                                       `app/delist_events/delist_events.json`，缺表/坏表同样 400。
 POST /api/strategies/backtest      → 回测结果（含 metrics / per_stock / **trades 逐笔成交明细** /
                                        trades_total / trades_truncated）
 GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/recommend/progress
@@ -137,17 +144,16 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                          复杂的抽象比对不在此处做
                                        scope.exclusion.pool_signature = **池子结果指纹**
                                         （as_of + 区间起止 + 每项剔除只数 + 池大小 +
-                                         ST 名单可用性）。spec_signature 只压常量，
+                                         ST 区间表可用性）。spec_signature 只压常量，
                                         覆盖不到运行时差异 → 曾出现两份报告指纹相同、
                                         池子差 126 只、收益差 5% 却「看起来同口径」；
                                         比 pool_signature 不同 = 池子真的不同
-                                       scope.exclusion.st_names / st_name_coverage =
-                                        ST 名称名单来源与覆盖率（<100% 说明有票未参与
-                                         ST 判定，按非 ST 处理）
-                                       scope.exclusion.st_name_source / st_name_updated_at =
-                                        名单**来源**（local.stock_meta = 本地快照，零网络；
-                                         akshare… = 在线表）与**快照时刻**（本地快照
-                                         最多滞后一天 → 口径说明里会显式声明）
+                                       scope.exclusion.st_intervals =
+                                        ST 判定**唯一口径**（应用端区间表）的来源 / 区间数 /
+                                        生成日 / 指纹 / 本次是否使用（`used`）；
+                                        当前 `stock_meta` 名称快照不参与判定、也不做交叉校验
+                                        （两份口径并存迟早漂移；冲突属数据错误 → 重跑生成脚本，
+                                        不在运行层加 warning 强跑）
                                        scope.exclusion.listing_date_source =
                                         上市日来源（exchange_listing_date = 交易所公布的
                                          **真实上市日**；旧口径 earliest_bar = 库里最早日K

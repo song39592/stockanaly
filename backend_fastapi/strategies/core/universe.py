@@ -24,16 +24,18 @@
 剔除特征不是「按回测区间逐日判断」，而是**一次性把整段历史的池子筛出来**：
   · 微盘股 → **区间起点**当日市值（point-in-time，不含未来信息，也不随日期漂）；
   · 新股/次新股 → **交易所公布的真实上市日**距**区间起点**的天数（回测当时视角）；
-  · ST/*ST → **当前**名称名单（**本地主数据表 `stock_meta` 快照**，零网络；
-    覆盖不足时才联网补 akshare 全市场表）—— 数据源无历史名单 → 前视偏差，
-    **必须显式声明**（含快照时刻）；
+  · ST/*ST → **应用端生效区间表** `app/st_intervals/st_intervals.json`，按区间起点
+    当日状态判定（point-in-time，2026-12-14.c 起为**唯一口径**：当前 `stock_meta`
+    名单不参与判定、也不做交叉校验 —— 两份口径并存迟早漂移；无前视偏差）；
+  · 退市 → **delist_date ≤ 判定基准日**才剔除（point-in-time，不用未来信息）；
+    区间中途才退市的票保留到行情自然结束，不提前删；
   · 板块 → 代码前缀（与时间无关）。
 「每项剔除了多少只」必须回传并写进报告 —— 否则读者无从判断这个净值跑在什么样本上。
 
 ## 注入判定（**该不该注入给策略 / 什么区间能注入**）
 「这只票能不能注入给策略、在什么区间内能注入」是**一个**问题、一个答案，
 所以判定只在本文件做：
-  · 剔除特征（板块 / ST / 新股 / 次新股 / 微盘）→ `_apply_exclusions`；
+  · 剔除特征（板块 / ST / 新股 / 次新股 / 微盘 / 退市）→ `_apply_exclusions`；
   · 区间内行情够不够（根数 < `MIN_BARS` 算不出信号）→ `filter_available`；
   · 「实际取哪段区间」（短窗口要向前预热、推荐页要回看）→ `resolve_window` /
     `resolve_lookback_window`。
@@ -53,19 +55,20 @@ import time
 from . import data
 
 # 与前端约定的排除特征键
-CATEGORIES = ("chinext", "star", "bse", "st", "star_st", "ipo", "sub_new", "micro")
+CATEGORIES = ("chinext", "star", "bse", "st", "star_st", "ipo", "sub_new", "micro", "delist")
 
 # 特征 → 中文名（预览与报告共用一份，别各处手写）
 FEATURE_LABELS = {
     "chinext": "创业板", "star": "科创板", "bse": "北交所",
     "st": "ST", "star_st": "*ST", "ipo": "新股", "sub_new": "次新股",
-    "micro": "微盘股",
+    "micro": "微盘股", "delist": "退市",
 }
 
-# **只能用「当前状态」判定**的特征：数据源不提供历史 ST 名单，
-# 无法还原「某个历史时点它是不是 ST」→ 用今天的状态筛整段历史 = 前视偏差。
-# 这类特征必须在预览与报告里**显式声明**，不能只写一句笼统的「幸存者偏差」。
-_FORWARD_LOOKING = ("st", "star_st")
+# 前视特征清单：2026-11-23.a ~ 2026-12-14.b 期间 ST/*ST 用当前名单判定（已废止）。
+# 这类特征必须在报告里显式声明，不能只写一句笼统的「幸存者偏差」。
+# 2026-12-14.c 起 ST/*ST 也走应用端区间表，按基准日判定 → 不再是前视特征。
+# 非时点的只剩「本地已下载行情」这个数据选择偏差（见 survivorship声明）。
+_FORWARD_LOOKING = ()
 
 # 默认阈值（可在 spec 里覆盖，便于以后调参而不用改代码）
 IPO_DAYS = 90                 # 上市 ≤90 自然日 = 新股
@@ -76,6 +79,11 @@ MICRO_CAP = 3_000_000_000     # 总市值 ≤30 亿 = 微盘股
 # 名单只覆盖一部分票时，没覆盖的票会被当成「非 ST」放进来 → 与「名单整个没取到」
 # 一样是降级，只是没那么显眼。低于这个比例 → 中止（见 ScopeDataUnavailable）。
 NAME_COVERAGE_MIN = 0.95
+
+# ---- ST 区间表的**最低区间数**（低于此值视为残缺表 → 中止）----
+# 实测表有 2431 段 / 1115 只戴过帽的票；这里只设一个很宽的底线，
+# 防止「文件在、但其实空了」这种坏表被当成「本来就没有 ST」。
+ST_INTERVAL_MIN = 1000
 
 # ---- 上市日表的**覆盖率下限**（同一把尺子）----
 # 「新股/次新股」判定要靠上市日。上市日表只覆盖一部分票时，没覆盖的票
@@ -139,7 +147,19 @@ _cache: dict = {}             # key -> (codes, base_count, at, detail)
 #   所以旧口径产出的报告一律视为**旧口径**，不可与新报告直接对比。
 #   配套落盘：`st_names.source`（来源）/ `st_names.updated_at`（快照时刻），
 #   池子指纹新增 `st_src` / `st_at` → 同口径不同来源一眼可辨。
-SPEC_VERSION = "2026-11-23.a"
+#   ⚠️ 该口径已被 2026-12-14.c 取代（当前名单已完全退出 ST 判定），此处仅作历史记录。
+# 2026-12-14.a：ST 判定接入**客户端退市事件表** `app/delist_events/delist_events.json`。
+#   退市票当前名称已改成「XX退」→ 不再含 ST/*ST，旧口径会把它们当成非 ST 放进来
+#   （实测池子 3928→3946 只）。现在用退市时名称修正这类票，并把来源/指纹落盘。
+#   该文件随客户端整目录分发，后端只读、不另建数据库副本；缺表/坏表 → 中止。
+# 2026-12-14.b：新增独立 `delist` 剔除项——delist_date ≤ 基准日才剔；
+#   中途退市的票保留到行情自然结束。旧报告没有该剔除项，不可直接比。
+# 2026-12-14.c：ST/*ST 判定从「当前名称快照」改为应用端 ST 生效区间表
+#   （app/st_intervals/st_intervals.json），按区间起点当日状态判 → **去掉前视偏差**。
+#   区间表是**唯一口径**：当前 `stock_meta` 名单不参与判定、也不做交叉校验
+#   （两份口径并存迟早漂移：快照滞后于摘帽日时，运行层无论放行还是 warning
+#    都是在容忍坏数据）；表缺/坏 → 中止。旧口径报告不可直接对比。
+SPEC_VERSION = "2026-12-14.c"
 
 
 def spec_signature() -> str:
@@ -164,6 +184,8 @@ def spec_signature() -> str:
         f"FWD={','.join(_FORWARD_LOOKING)}",
         "ASOF=start",
         "LISTING=exchange_listing_date",
+        "DELIST=client_delist_events_v1",
+        "ST=client_st_intervals_v1",
     ])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
@@ -187,6 +209,23 @@ def _parse_date(value):
         return dt.date.fromisoformat(str(value)[:10])
     except Exception:  # noqa: BLE001
         return None
+
+
+def st_type_at(intervals: list[dict] | None, day: dt.date) -> str:
+    """某日在 ST 区间表里的状态 —— **point-in-time 判定的唯一实现**。
+
+    区间口径：`start_date <= day < end_date`；`end_date` 为空表示至今仍生效。
+    返回 `""` / `"st"` / `"star_st"`。没有区间 = 从未戴帽（或已摘帽）。
+    """
+    for iv in intervals or []:
+        start = _parse_date(iv.get("start_date"))
+        if start is None or start > day:
+            continue
+        end = _parse_date(iv.get("end_date"))
+        if end is not None and day >= end:
+            continue
+        return str(iv.get("st_type") or "")
+    return ""
 
 
 def _spec_key(spec: dict) -> tuple:
@@ -272,7 +311,9 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
     判定口径（关键）：
       · 微盘股 → **区间起点**的总市值（point-in-time），不是「今天的市值」；
       · 新股/次新股 → 上市日距**区间起点**的天数；
-      · ST/*ST → **当前**名称名单（本地主数据表快照，无历史名单 → 前视偏差，须声明）。
+      · ST/*ST → **应用端生效区间表**按判定基准日取状态（point-in-time，不再前视）；
+      · 退市 → 退市事件表的 `delist_date ≤ 判定基准日` 才剔；中途才退市的票保留，
+        不用未来信息把它区间内还在交易的行情提前删掉。
     """
     ex = set(spec.get("exclude") or [])
     if not ex:
@@ -285,10 +326,29 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
 
     drop: set = set()
     dropped: dict[str, int] = {}
-    st_cov: float | None = None      # ST 名单覆盖率（None = 本次没用到名单）
-    st_covered: int = 0
-    st_meta: dict = {}                # ST 名单来源 / 快照时刻（用到才填）
+    st_meta: dict = {}                # ST 区间表来源 / 指纹（用到才填）
     listing_meta: dict = {}          # 上市日来源 / 覆盖率 / 兜底只数（用到才填）
+    delist: dict = {}
+    dstatus: dict = {}
+    delist_meta: dict = {}
+    if "delist" in ex:
+        # 「剔除退市」读应用端静态表；ST 判定已不依赖名称/退市表。
+        delist = data.load_delist_events(base)
+        dstatus = data.delist_source_status()
+        if not dstatus.get("ok"):
+            raise ScopeDataUnavailable(
+                "本次范围需要应用端退市事件表 "
+                "（app/delist_events/delist_events.json），取不到"
+                f"（{dstatus.get('error') or '未知原因'}）。已中止回测 —— "
+                "「剔除退市」无法按日期判定。\n"
+                "→ 下一步：(1) **重新拷贝整个项目目录**（只换 exe 不会带这张表）；"
+                "(2) 在回测范围里取消『剔除退市』再跑。"
+            )
+        delist_meta = {
+            "delist_source": dstatus.get("source"),
+            "delist_generated_at": dstatus.get("generated_at"),
+            "delist_fingerprint": dstatus.get("fingerprint"),
+        }
 
     def _hit(feature: str, codes) -> None:
         if codes:
@@ -300,56 +360,59 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
         if feat in ex:
             _hit(feat, [c for c in base if _board_key(c) == feat])
 
-    # ST / *ST：名称（**本地主数据表 `stock_meta` 优先**，覆盖不足才联网补）——
-    # **当前**名单，无法还原历史
+    # ST / *ST：**唯一口径 = 应用端生效区间表**，按判定基准日取当天状态。
+    # 当前名称快照不参与本层判定、也不做交叉校验 —— 两份口径并存迟早漂移：
+    # 快照滞后于摘帽日时，运行层无论放行还是 warning 都是在容忍坏数据。
     if ex & {"st", "star_st"}:
-        # ⚠️ 顺序要紧：**先取**（取数失败会把原因记进 `names_source_status`），
-        #    再判可用性 —— 反过来会得到「未知原因」，等于没告诉用户到底怎么了。
-        names = data.load_names(base)
-        status = data.names_source_status()
-        if not status.get("ok"):
+        st_status = data.st_intervals_source_status()
+        st_intervals = data.load_st_intervals(base)
+        if not st_status.get("ok") or int(st_status.get("size") or 0) < ST_INTERVAL_MIN:
             raise ScopeDataUnavailable(
-                "剔除 ST/*ST 需要当前名称名单（本地主数据表 stock_meta；"
-                "覆盖不足时才联网取 akshare 全市场表），本次取不到"
-                f"（{status.get('error') or '未知原因'}）。已中止本次回测 —— "
-                "继续跑等于「勾了剔除却一只没剔」，报告里的剔除明细会看起来像"
-                "「本来就没有 ST」，口径指纹也算不出差别。\n"
-                "→ 下一步：(1) 恢复网络后重试（回测会自动联网补齐）；"
-                "(2) 先刷新一次股票基础主数据（POST /api/stock/meta/refresh）"
-                "把本地名称表补上；(3) 在回测范围里**取消**『剔除 ST / *ST』"
-                "再跑（口径会变：报告会明确写出剔除明细里没有 ST）。"
+                "剔除 ST/*ST 需要应用端 ST 生效区间表 "
+                "（app/st_intervals/st_intervals.json），本次取不到或区间数不足"
+                f"（{st_status.get('error') or st_status.get('size') or '未知原因'}）。已中止 —— "
+                "ST 口径只有这张表，缺表就没有可判定的依据。\n"
+                "→ 下一步：(1) 重新拷贝整个项目目录（只换 exe 不会带这张表）；"
+                "(2) 重跑 scripts/generate-st-intervals.ps1 生成新表；"
+                "(3) 取消『剔除 ST / *ST』再跑（口径会变，报告会写明未剔除）。"
             )
-        st_covered = sum(1 for c in base if names.get(c))
-        st_cov = (st_covered / len(base)) if base else 1.0
-        if st_cov < NAME_COVERAGE_MIN:
-            raise ScopeDataUnavailable(
-                f"ST 名称名单只覆盖 {st_covered}/{len(base)} 只"
-                f"（{st_cov:.1%} < {NAME_COVERAGE_MIN:.0%}，来源："
-                f"{status.get('source') or '未知'}）→ 没覆盖的票会被当成"
-                "「非 ST」放进来，与「名单整个没取到」一样是降级，已中止本次回测。\n"
-                "→ 下一步：(1) 刷新股票基础主数据（POST /api/stock/meta/refresh）"
-                "后重试；(2) 恢复网络让回测自动联网补齐；"
-                "(3) 在回测范围里**取消**『剔除 ST / *ST』再跑。"
-            )
-        # 判定依据是**哪份表、什么时候的快照** → 必须落进报告：
-        # 本地快照最多滞后一天，读者要能看见这个滞后（旧口径每次联网取，
-        # 没有「快照时刻」这回事 → 口径变了，指纹也要跟着变）。
         st_meta = {
-            "st_name_source": status.get("source"),
-            "st_name_updated_at": status.get("updated_at"),
-            "st_name_age_hours": status.get("age_hours"),
+            "st_interval_source": st_status.get("source"),
+            "st_interval_generated_at": st_status.get("generated_at"),
+            "st_interval_fingerprint": st_status.get("fingerprint"),
+            "st_interval_size": st_status.get("size"),
         }
         hit_st: list[str] = []
         hit_star_st: list[str] = []
         for code in base:
-            nm = names.get(code) or ""
-            if "*ST" in nm:
-                if "star_st" in ex:
-                    hit_star_st.append(code)
-            elif "ST" in nm and "st" in ex:
+            st_type = st_type_at(st_intervals.get(code), as_of_d)
+            if st_type == "star_st" and "star_st" in ex:
+                hit_star_st.append(code)
+            elif st_type == "st" and "st" in ex:
                 hit_st.append(code)
         _hit("st", hit_st)
         _hit("star_st", hit_star_st)
+
+    # 退市：只用**判定基准日（区间起点）已生效**的退市事件 —— delist_date ≤ as_of。
+    # 区间中途才退市的票**保留**：它起点时还在交易，提前删掉等于用了未来信息；
+    # 退市日之后本就没有行情，由取数/成交自然结束，不需要靠剔池子表达。
+    if "delist" in ex:
+        hit_delist: list[str] = []
+        bad_date = 0
+        for code in base:
+            de = delist.get(code) or {}
+            if not de:
+                continue
+            d_date = _parse_date(de.get("delist_date"))
+            if d_date is None:
+                # 日期不可解析 = 这只票「不知道是否基准日前已退市」。表整体可用，
+                # 但坏行必须落进报告，不能悄悄按「未退市」放行。
+                bad_date += 1
+                continue
+            if d_date <= as_of_d:
+                hit_delist.append(code)
+        _hit("delist", hit_delist)
+        delist_meta["delist_bad_date"] = bad_date
 
     # 新股 / 次新股：**交易所公布的真实上市日**距**区间起点**多少天。
     #
@@ -426,15 +489,13 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
     extra: dict = {}
     if "micro" in ex:
         extra["market_cap_meta"] = cap_meta
-    if st_cov is not None:
-        # 名单覆盖率要落进报告：读者要知道「有几只票没有名称记录、
-        # 因此没参与 ST 判定」（覆盖不足到会中止，但 95%~100% 之间的漏网要写明）。
-        extra["st_name_coverage"] = round(st_cov, 4)
-        extra["st_name_covered"] = st_covered
     if st_meta:
         extra.update(st_meta)
     if listing_meta:
         extra.update(listing_meta)
+    if delist_meta:
+        # 只勾「剔除退市」也要落盘来源/指纹 —— 否则报告里没人知道按哪张表判的。
+        extra.update(delist_meta)
     return [c for c in base if c not in drop], dropped, extra
 
 
@@ -512,7 +573,7 @@ def build_detail(spec: dict, force: bool = False) -> tuple[list[str], dict]:
     明细含：基池/剔除后数量、**每项剔除只数**、判定基准日 as_of、
     以及哪些特征只能用「当前状态」判定（含前视偏差）。
 
-    ⚠️ 本函数只管**剔除特征**（ST / 板块 / 新股 / 微盘）。
+    ⚠️ 本函数只管**剔除特征**（ST / 板块 / 新股 / 微盘 / 退市）。
     「区间内行情够不够 → 能不能注入」（`filter_available`）**不在这里**：
     它要按**实际取数区间**判，而那个区间在运行时才定（短窗口要向前预热、
     推荐页要回看）—— 由编排层在定下区间后调用 `filter_available`，
@@ -531,7 +592,8 @@ def build_detail(spec: dict, force: bool = False) -> tuple[list[str], dict]:
     codes, dropped, extra = _apply_exclusions(base, spec)
     ex = sorted(set(spec.get("exclude") or []))
     as_of_d = _as_of_date(spec)
-    st_status = data.names_source_status()
+    si_status = data.st_intervals_source_status()
+    d_status = data.delist_source_status()
     detail = {
         "base_count": len(base),
         "filtered_count": len(codes),
@@ -546,19 +608,22 @@ def build_detail(spec: dict, force: bool = False) -> tuple[list[str], dict]:
         # 只在真的用到「新股/次新股」判定时才有值；没勾该特征 → None
         # （本次没用到上市日，别让人误以为用了某个近似值）。
         "listing_date_source": (extra or {}).get("listing_date_source"),
-        # ST 名单的可用性（取不到时本次若勾了 ST 剔除会**中止**，
-        # 所以跑到这里说明名单可用；仍要落盘，让读者知道判定依据是哪份表）
-        # ⚠️ `source` 现在**会变**：本地主数据表 / 在线表 / 两者组合 →
-        #    两份报告的 ST 判定依据可能不同 → 池子指纹必须能区分（见 pool_signature）。
-        "st_names": {"ok": bool(st_status.get("ok")), "size": st_status.get("size"),
-                     "source": st_status.get("source"),
-                     "updated_at": st_status.get("updated_at"),
-                     "age_hours": st_status.get("age_hours"),
-                     "used": bool(set(ex) & {"st", "star_st"})},
+        # ST 生效区间表（应用端静态文件）：**ST 判定的唯一依据**，来源/指纹必须落盘。
+        "st_intervals": {"ok": bool(si_status.get("ok")), "size": si_status.get("size"),
+                         "source": si_status.get("source"),
+                         "generated_at": si_status.get("generated_at"),
+                         "fingerprint": si_status.get("fingerprint"),
+                         "used": bool(set(ex) & {"st", "star_st"})},
+        # 退市事件表（客户端静态文件）：来源/指纹落盘 → 两份报告口径是否一致一眼可辨。
+        "delist_events": {"ok": bool(d_status.get("ok")), "size": d_status.get("size"),
+                          "source": d_status.get("source"),
+                          "generated_at": d_status.get("generated_at"),
+                          "fingerprint": d_status.get("fingerprint"),
+                          "used": "delist" in ex},
     }
     detail.update(extra or {})
     # ---- 池子**结果**指纹：补 `spec_signature` 只压常量的缺口 -------------------
-    # `spec_signature` 覆盖不到**运行时**差异（ST 名单这次取到没有、区间端点、
+    # `spec_signature` 覆盖不到**运行时**差异（ST 区间表这次取到没有、区间端点、
     # 基准日、实际剔了多少只）→ 曾出现两份报告指纹完全相同、实际池子差 126 只、
     # 收益差 5% 却「看起来同口径」的情况。这个指纹把这些都压进去：
     # 两份报告一比 `pool_signature`，不同就知道**池子真的不同**，别再靠猜。
@@ -571,10 +636,12 @@ def build_detail(spec: dict, force: bool = False) -> tuple[list[str], dict]:
         f"base={len(base)}",
         f"kept={len(codes)}",
         "dropped=" + ",".join(f"{k}:{dropped[k]}" for k in sorted(dropped)),
-        f"st_names_ok={1 if st_status.get('ok') else 0}",
-        f"st_cov={extra.get('st_name_coverage', '')}",
-        f"st_src={st_status.get('source', '')}",
-        f"st_at={st_status.get('updated_at', '')}",
+        f"st_int_ok={1 if si_status.get('ok') else 0}",
+        f"st_int_fp={si_status.get('fingerprint', '')}",
+        f"st_int_at={si_status.get('generated_at', '')}",
+        f"delist_ok={1 if d_status.get('ok') else 0}",
+        f"delist_fp={d_status.get('fingerprint', '')}",
+        f"delist_bad={extra.get('delist_bad_date', 0)}",
         f"listing_src={extra.get('listing_date_source', '')}",
         f"listing_cov={extra.get('listing_date_coverage', '')}",
         f"listing_fb={extra.get('listing_date_fallback', '')}",
@@ -591,7 +658,7 @@ def scope_note(detail: dict) -> str:
     必须点明五件事：
       ① 每项剔除了多少只（否则读者不知道「勾了剔除」到底做了什么）；
       ② 判定基准日 = 区间起点（微盘按该日市值、新股/次新股按该日起算）；
-      ③ 哪些判定用的是「当前状态」→ 含前视偏差（数据源不提供历史 ST 名单）；
+      ③ ST/*ST 按应用端生效区间表取基准日当天状态（point-in-time，不再用当前名单）；
       ④ 数据限制：股本只有当前值（无历史股本）；上市日已接**交易所真实数据**，
          但不在交易所当前上市表的少数票（已退市等）走「库里最早日K」保守兜底；
       ⑤ **最终可注入多少只**（区间内行情不足的又扣掉多少只）—— 读者看到的
@@ -627,24 +694,33 @@ def scope_note(detail: dict) -> str:
     # 就是这么骗人的：两份报告指纹相同、池子却差 126 只）。现在勾了取不到会中止，
     # 但「用户主动取消了该剔除项」同样要写在报告里，读者才分得清这两种情况。
     if not (ex & {"st", "star_st"}):
-        parts.append("ST/*ST **未剔除**（本次未勾选该特征；若勾选但名称名单取不到，"
+        parts.append("ST/*ST **未剔除**（本次未勾选该特征；若勾选但区间表取不到"
                      "系统会**中止**回测并提示，绝不静默跳过）")
-    cov = detail.get("st_name_coverage")
-    if cov is not None and cov < 1.0:
-        parts.append(f"⚠️ ST 名称名单只覆盖 {cov:.1%} → 未覆盖的票**未参与 ST 判定**"
-                     f"（按非 ST 处理）")
+    if base is not None:
+        # 自定义代码池没做特征剔除 → 整段略去（别拿它当「基池 None 只」糊弄读者）
+        if "delist" in ex:
+            parts.append("退市剔除只按 **delist_date ≤ 区间起点** 判定；区间中途才退市的票"
+                         "**保留到行情自然结束**（不用未来信息提前删）")
+        else:
+            parts.append("退市 **未剔除**（本次未勾选该特征；退市票行情按其自然结束）")
     if ex & {"st", "star_st"}:
-        # 名单**来源**与**快照时刻**必须写出来：ST 判定依据的是哪份表、什么时候的快照。
-        # 本地快照最多滞后一天 → 滞后要在报告里看得见（不是「取不到」，是「旧」）。
-        st_names = detail.get("st_names") or {}
-        seg = [f"ST 名称名单来源：{st_names.get('source') or '未知'}"]
-        at = st_names.get("updated_at") or ""
-        age = st_names.get("age_hours")
-        if at:
-            seg.append(f"快照时刻 {at}")
-            if age is not None and age > 24:
-                seg.append(f"⚠️ 快照已 **{age:.0f} 小时**未更新 → ST 状态可能滞后")
+        si = detail.get("st_intervals") or {}
+        seg = [f"ST/*ST 按应用端生效区间表判定（来源：{si.get('source') or '未知'}"
+               f"，{si.get('size') or 0} 段区间"]
+        if si.get("generated_at"):
+            seg.append(f"生成日 {si['generated_at']}")
+        seg.append("；按判定基准日取当日状态 → **唯一口径、不再含 ST 前视偏差**）")
         parts.append("；".join(seg))
+    if "delist" in ex:
+        # 退市表只用于独立的「剔除退市」（ST 判定不依赖它）→ 来源/指纹只在这里写一次。
+        dl = detail.get("delist_events") or {}
+        dl_seg = [f"退市事件表来源：{dl.get('source') or '未知'}"]
+        if dl.get("generated_at"):
+            dl_seg.append(f"取数日 {dl['generated_at']}")
+        bad = detail.get("delist_bad_date") or 0
+        if bad:
+            dl_seg.append(f"⚠️ {bad} 只退市日期无法解析 → 未参与退市剔除（按未退市处理）")
+        parts.append("；".join(dl_seg))
     if ex & {"ipo", "sub_new"}:
         # 上市日来源必须说清楚：真实上市日 vs 兜底 vs 完全未知，三种情况读者要能分开看。
         src = detail.get("listing_date_source")
@@ -701,13 +777,10 @@ def summary(spec: dict, force: bool = False) -> dict:
         # 口径版本与指纹：预览与回测报告**共用同一句**（同一份实现，不各写一套）
         "spec_version": SPEC_VERSION,
         "spec_signature": spec_signature(),
-        # 池子**结果**指纹 + ST 名单可用性：预览与报告都要能看见，
+        # 池子**结果**指纹 + ST 区间表可用性：预览与报告都要能看见，
         # 否则「同指纹不同池」又要靠人肉比（实测踩过两次）。
         "pool_signature": detail.get("pool_signature"),
-        "st_names": detail.get("st_names"),
-        "st_name_coverage": detail.get("st_name_coverage"),
-        "st_name_source": detail.get("st_name_source"),
-        "st_name_updated_at": detail.get("st_name_updated_at"),
+        "st_intervals": detail.get("st_intervals"),
         "note": scope_note(detail),
     }
     return out

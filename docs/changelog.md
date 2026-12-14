@@ -4,8 +4,47 @@
 
 ## [未发布]
 
+### 分析
+
+- **`jwzz_cross_all` 口径对照分析（`docs/jwzz-dip.md` §八）**：读 2026-12-14 落盘的
+  17 份 `backtest-jwzz_cross_all-20261214-*.json`，按 `2026-11-23.a`→`2026-12-14.b`
+  →`2026-12-14.c` 三档口径分组。新口径唯一报告 `114837` 同参同区间账面
+  **−1.45% / 夏普 0.099 / 227 笔**，跑不赢 benchmark +20.79%，且 `forward_looking=[]`；
+  旧口径 `085234` 的 +200.89% 含 ST 前视偏差，不可继承。A 组同池止盈阈值扫描
+  （tp 10%→100% 账面 +31%→+171%，tp≈80% 见顶）为唯一干净单变量。新口径仅 1 份报告，
+  未达换池/复现门槛 → 只作观察，暂缓沿用旧默认参数 `cp10 / -300 / 仅止损`。
+  未启动新回测。
+
 ### 新增
 
+- **ST/\*ST 改为 point-in-time 判定**（`app/st_intervals/st_intervals.json` +
+  `scripts/generate-st-intervals.ps1` + `strategies/core/data.py` +
+  `strategies/core/universe.py`）：从东方财富 `RPT_IPO_ABSTOCK` 历史简称生效序列
+  展开 **2431 段区间 / 1115 只曾戴帽票**（2005 年起，实测 14760 条名称记录），
+  按 `start_date <= 基准日 < end_date` 取当天状态，`end_date` 为 exclusive。
+  区间表是 ST 判定的**唯一口径**：当前 `stock_meta` 名称快照**完全退出**（不参与判定、
+  也不做交叉校验 —— 两份口径并存迟早漂移，快照滞后于摘帽日时运行层无论放行还是
+  warning 都是在容忍坏数据）→ ST 前视偏差已移除（`forward_looking` 不再含 ST）。
+  表缺/区间数不足 → 中止并提示重拷目录或重跑生成脚本；若表与现状冲突属数据错误，
+  重跑生成脚本刷新表，**不在运行层加 warning 强跑**。
+  数据源不是交易所公告原文，`ann_date` / `reason` 不可得；历史 ST 5% 涨跌停幅度
+  仍未覆盖（见 `todo/backlog.md` 第 4 条）。`SPEC_VERSION` 2026-12-14.b →
+  **2026-12-14.c**，`spec_signature` / `pool_signature` 纳入区间表指纹，旧报告不可比。
+- **应用端退市事件表接入 ST 判定**（`app/delist_events/delist_events.json` +
+  `strategies/core/data.py` + `strategies/core/universe.py`）：表由沪深交易所公开接口生成
+  （沪 163 行、深终止 214 行，去重后 **371 只**；深交所暂停上市当前为空表），
+  随客户端整目录分发；后端只读这一份 JSON，**不另建数据库副本**。
+  ST/\*ST 判定遇到「当前名已改成 XX退」的票，改用表中**退市时名称**，消除
+  「摘帽改名 → 池子从 3928 变 3946」的口径漂移；缺表/坏表直接中止并提示重拷目录。
+  `SPEC_VERSION` 2026-11-23.a → **2026-12-14.a**，`spec_signature` /
+  `pool_signature` 纳入退市表指纹与修正只数，旧报告不可直接比。
+  历史 ST/\*ST 生效区间表仍未做，已记入 `todo/backlog.md` 第 5 条。
+- **回测范围新增独立「剔除退市」**（`launcher/StrategyPage.cs` + `strategies/core/universe.py`）：
+  勾选后按应用端退市事件表判定 **`delist_date ≤ 判定基准日（区间起点）`** 才剔；
+  区间中途才退市的票**保留到行情自然结束**，不用未来信息提前删掉它还在交易的行情。
+  勾选框排在 8 个原选项之后，`scope_exclude` 从 8 位扩到 9 位、旧 8 位配置继续可读。
+  单独勾退市也会落盘退市表来源/指纹，表缺失/损坏 → HTTP 400 中止并提示重拷整目录。
+  `SPEC_VERSION` 2026-12-14.a → **2026-12-14.b**；旧报告无该剔除项，不可直接比。
 - **启动器等待 Uvicorn 监听横幅后再探活**（`launcher/StockPoolLauncher.cs`）：后端 stdout 出现
   `Uvicorn running on` 后才开始 `/health` 轮询，并给 Windows asyncio 0.7 秒稳定窗口，
   规避 Windows Proactor 在监听最初瞬间 accept 到取消连接时抛 `WinError 64` 并关闭监听 socket 的问题。
@@ -135,6 +174,11 @@
 
 ### 修复
 
+- **ST 区间表一致性校验不再被旧名称快照误伤**（⚠️ 已被本节顶部 2026-12-14.c 的
+  「快照完全退出 ST 判定」取代，**仅作历史记录**）：000698 / 300366 于 2026-12 初摘帽，
+  区间表已正确记录结束日，但本地 `stock_meta` 快照仍存旧 ST 名 → 当时的校验直接中止。
+  临时修法是「快照不早于摘帽日才判表残缺、旧快照落 `st_name_stale`」；最终决定是
+  **区间表单口径**，`st_names` / `st_name_coverage` / `st_name_stale` 字段已移除。
 - **`jwzz_cross_all` v1→v2：买入从「强势状态」改为真正的「上穿事件」**。
   - v1 用 `panel.bull`（当前 JWZZ > 阈值）构造买入集合，文档写着「上穿买」而代码是「大于即买」；
     v2 改用 `formulas/jwzz.jwzz_panel` 新增的 `up` 矩阵 —— 只在**上穿当天**买入、
