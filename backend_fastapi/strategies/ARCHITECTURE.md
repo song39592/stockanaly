@@ -92,7 +92,7 @@ stats.py      ⑥ hfq 收盘价 → 净值曲线与指标（与策略无关）
 
 | 文件 | 角色 | 职责 | 允许依赖 |
 | --- | --- | --- | --- |
-| `data.py` | **数据层** | `load_bars(codes, fields) -> {code: DataFrame}`、`list_universe_codes(universe_mode)`、`load_bars_raw_for(codes)`；原始分类数据 `load_names()` / `load_listing_dates()`（**交易所公布的真实上市日**）/ `load_delist_events()`（应用端静态退市表，只读一次）/ `earliest_bar_dates()`（**仅作兜底**，不是上市日）/ `market_caps_at(as_of)`（**区间起点口径**，PIT —— 市值只有这一份口径，别再另写「最新市值」）；取数走 **`kline_service`**（全项目唯一的「取数 + 周期合样」出口）；包内**唯一**允许 `import price_store` 的地方 | `kline_service`、`price_store` |
+| `data.py` | **数据层** | `load_bars(codes, fields) -> {code: DataFrame}`、`list_universe_codes(universe_mode)`、`load_bars_raw_for(codes)`；原始分类数据 `load_names()` / `load_listing_dates()`（**交易所公布的真实上市日**）/ `load_delist_events()`（应用端静态退市表）/ `load_st_intervals()`（应用端 ST 生效区间表）/ `earliest_bar_dates()`（**仅作兜底**，不是上市日）/ `market_caps_at(as_of)`（**区间起点口径**，PIT —— 市值只有这一份口径，别再另写「最新市值」）；取数走 **`kline_service`**（全项目唯一的「取数 + 周期合样」出口）；包内**唯一**允许 `import price_store` 的地方 | `kline_service`、`price_store` |
 | `universe.py` | **股票池层** | `build_detail(spec)` 按规则（板块前缀/ST/上市日/市值/退市）把基池筛成回测代码**并回传每项剔除只数与口径说明**；**注入判定的唯一口径**：`filter_available(codes, start, end)`（区间内根数 < `MIN_BARS` → 不可注入）、`resolve_window` / `resolve_lookback_window`（实际取数区间）；`summary(spec)` 给前端预览（= 剔除特征 + 注入判定，数字与实跑一致）；**小型键值缓存**（最多 8 种范围），范围不变直接复用；**不依赖 backtest** | `data` |
 | `base.py` | **契约层** | `@strategy` / `ParamSpec` / `Signal` / `StrategyContext`；`run()` 调策略、`signals_to_positions()` 信号→权重序列、**`diff_trades()` 权重→流水** | `data`（仅类型）、`pandas` |
 | `stats.py` | **统计引擎** | 目标权重序列 + hfq 收盘价 → 净值与指标；raw OHLCV → 可行性指标；**与策略完全解耦** | 仅 `numpy/pandas`、`core.limit_price`（涨跌停口径的唯一实现） |
@@ -115,7 +115,7 @@ codes, detail = universe.build_detail(spec)   # detail 含每项剔除只数与�
 
 - 规则按「**排除**」语义：基池 = `data.list_universe_codes()`，勾选的特征从基池剔除；
   各特征独立计算取并集。
-- 🔴 **外部数据（ST 名称名单 / 上市日表 / 退市事件表）取不到 / 覆盖不足 → 中止，不静默降级**
+- 🔴 **外部数据（ST 生效区间表 / 校验用当前名单 / 上市日表 / 退市事件表）取不到 / 不一致 → 中止，不静默降级**
   （`universe.ScopeDataUnavailable` → HTTP 400 + 可操作提示：取消该剔除项或恢复网络）。
   「取不到」= **不知道**，不等于「没有」—— 静默降级会让报告的「剔除明细」看起来像
   「本来就没有 ST」，口径指纹也算不出差别。
@@ -146,6 +146,20 @@ codes, detail = universe.build_detail(spec)   # detail 含每项剔除只数与�
   自然结束，不用未来信息提前删掉它当时还在交易的行情。
   单次回测无论只勾退市、还是同时勾 ST，来源/指纹只落盘一份（`delist_meta`）；
   日期无法解析的行计数落盘（`delist_bad_date`），不悄悄按「未退市」放行。
+- 🆕 **ST/\*ST 改为应用端生效区间表**（2026-12-14.c 起，取代「当前名单」口径）。
+  表在 `app/st_intervals/st_intervals.json`（东方财富 `RPT_IPO_ABSTOCK` 历史简称序列
+  展开，实测 14760 条名称记录 → **2431 段区间 / 1115 只曾戴帽票**），随整目录分发、
+  后端只读；生成脚本 `scripts/generate-st-intervals.ps1`。
+  判定：`start_date <= as_of < end_date`（`end_date` 为 exclusive、空串表示至今生效），
+  取当天 `st` / `star_st` 状态 → **point-in-time，前视偏差已移除**。
+  当前 `stock_meta` 名称快照**完全退出 ST 判定**：不参与判定、也不做交叉校验
+  （两份口径并存迟早漂移；快照滞后于摘帽日时，运行层无论放行还是 warning 都是在容忍坏数据）；
+  表缺 / 区间数 < `ST_INTERVAL_MIN` → `ScopeDataUnavailable`；表与现状冲突属数据错误，
+  重跑生成脚本刷新表，不在运行层加 warning 强跑。
+  报告落盘 `scope.exclusion.st_intervals`（来源/区间数/生成日/指纹/是否使用）为**唯一依据**；
+  `forward_looking` 不再含 ST。
+  ⚠️ 数据源非交易所公告原文，`ann_date` / `reason` 不可得；**历史 ST 5% 涨跌停幅度
+  仍未覆盖**（`todo/backlog.md` 第 4 条，别把涨跌停结论说成准的）。
 - 🆕 **上市日 = 交易所公布的真实上市日**（2026-11-20.a 起）。
   旧口径用「库里最早日K」近似 —— 那只是**本地下载起点**（2021-08-02），
   实测 5601 只里 **4283 只**的「最早日K」= 那天（连 `000001` / `600519` 都算那天上市），
@@ -194,7 +208,7 @@ codes, avail = universe.filter_available(codes, start, end) # 注入判定（唯
 |---|---|---|
 | 微盘股 | 区间起点当日的总市值（收盘价取该日前最近一个交易日） | 价格已回到区间起点 ✅；**股本只有当前值**（数据源不提供历史股本）⚠️ |
 | 新股 / 次新股 | **交易所公布的真实上市日**距**区间起点**的天数 | 基准日已回到区间起点 ✅；上市日是**真实主数据**（非近似）✅；少数不在交易所当前上市表的票（已退市等）走「库里最早日K」**保守兜底**（偏多剔）⚠️ |
-| ST / \*ST | **本地名称快照**（`stock_meta`，覆盖不足才联网补） | 🔴 **是** —— 数据源不提供历史 ST 名单，无法还原历史 |
+| ST / \*ST | **应用端生效区间表**（`app/st_intervals/`，按区间起点取当天状态） | 否 —— 2026-12-14.c 起 point-in-time；当前名单只做完整性校验 ✅（历史 ST 5% 涨跌停幅度仍未覆盖 ⚠️） |
 | 退市 | 应用端退市事件表的 `delist_date ≤ 区间起点` | 否 —— 只用基准日已生效的事件；中途退市的票保留到行情自然结束 ✅ |
 | 创业板 / 科创板 / 北交所 | 代码前缀 | 否 |
 
@@ -208,12 +222,12 @@ ST 类判定用的是「今天的状态」去筛整段历史；而「已声明�
 
 🆕 **池子结果指纹**（`scope.exclusion.pool_signature`）：
 `spec_signature` 只压**常量**（阈值 / 版本），覆盖不到**运行时**差异 ——
-ST 名单这次取到没有、区间端点、判定基准日、实际剔了多少只。
+ST 区间表这次取到没有、区间端点、判定基准日、实际剔了多少只。
 所以另有一个指纹把这些压进去（`as_of` + 区间起止 + 剔除明细 + 池大小 + 名单可用性）。
 两份报告一比 `pool_signature`：**不同 = 池子真的不同**，别再靠「看起来同口径」硬比。
-配套：`scope.exclusion.st_names`（含 `source` / `updated_at`）/ `st_name_coverage`
-/ `st_name_source` / `st_name_updated_at` 落盘名单来源、快照时刻与覆盖率；
-池子指纹另含 `st_src` / `st_at` → 同口径不同来源一眼可辨；
+配套：`scope.exclusion.st_intervals`（`source` / `size` / `generated_at` /
+`fingerprint` / `used`）落盘 ST 判定的**唯一依据**（当前名称快照不参与、也不做交叉校验）；
+池子指纹另含 `st_int_fp` / `st_int_at` → 同口径不同表一眼可辨；
 上市日侧落盘 `listing_date_source` / `listing_date_coverage` / `listing_date_covered` /
 `listing_date_fallback`（兜底只数）/ `listing_date_unknown`（完全取不到 → 未参与判定）。
 

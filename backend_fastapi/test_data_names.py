@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """名称取数的**本地优先**口径测试（2026-11-23 起）。
 
-背景：回测的 ST / *ST 剔除依赖「当前名称名单」。旧口径每次都联网取
+背景：名称名单（界面显示等用途）旧口径每次都联网取
 `akshare.stock_info_a_code_name`（冷启动实测 50.8s、5572~5581 行）→ 断网跑不了；
-在线表还比本地主数据表 `stock_meta`（5931 只、名称 100% 有）少 359 只
-→ 那 359 只在 ST 判定里被当成「非 ST」放进来。
+在线表还比本地主数据表 `stock_meta`（5931 只、名称 100% 有）少 359 只。
+⚠️ ST / *ST 判定**不依赖这份名单**（2026-12-14.c 起只认 `app/st_intervals/`
+生效区间表）；本文件只测名称取数本身，不测 ST 口径。
 
 这里钉死四件事：
   1. 本地表可用 → **一次网络都不发**（断网也能跑）；
@@ -22,7 +23,6 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from strategies.core import data  # noqa: E402
-from strategies.core import universe  # noqa: E402
 
 LOCAL = {"600000": "ST本地", "600001": "平安银行", "300001": "宁德时代"}
 SNAP = "2026-11-20 08:30:00"
@@ -79,7 +79,7 @@ class TestNamesLocalFirst(unittest.TestCase):
         self.assertEqual(data.names_source_status()["source"], "local.stock_meta")
 
     def test_status_exposes_source_and_snapshot(self):
-        """来源与**快照时刻**必须透出来（报告要能写明判定依据是哪份表）。"""
+        """来源与**快照时刻**必须透出来（消费方能写明名称取自哪份表/何时）。"""
         with patch.object(data.price_store, "stock_names",
                           return_value=(dict(LOCAL), SNAP)):
             data.load_names(["600000"])
@@ -121,7 +121,7 @@ class TestNamesLocalFirst(unittest.TestCase):
         self.assertEqual(out["300001"], "宁德时代", "缺口要补上")
 
     def test_nothing_available_is_reported_not_silently_empty(self):
-        """两边都取不到 → `ok=False` + 记原因（上层据此中止，不当「没有 ST」）。"""
+        """两边都取不到 → `ok=False` + 记原因（上层据此提示，不当「没有名称」）。"""
         with patch.object(data.price_store, "stock_names", return_value=({}, "")), \
              patch.object(data, "_fetch_names_online") as online:
             online.side_effect = None
@@ -130,46 +130,6 @@ class TestNamesLocalFirst(unittest.TestCase):
         st = data.names_source_status()
         self.assertFalse(st["ok"])
         self.assertTrue(st["error"])
-
-
-class TestStScopeAbortsWhenNamesUnavailable(unittest.TestCase):
-    """上层纪律不放松：名单取不到 → **中止**（不是静默当成「没有 ST」）。"""
-
-    def test_abort_when_no_names_at_all(self):
-        with patch.multiple(
-            universe.data,
-            list_universe_codes=lambda universe_mode="interval_data", start=None,
-            end=None: ["600000", "600001"],
-            load_names=lambda codes: {},
-            names_source_status=lambda: {"ok": False, "size": 0, "source": "",
-                                        "error": "本地名称表为空或不可读"},
-        ):
-            with self.assertRaises(universe.ScopeDataUnavailable) as ctx:
-                universe._apply_exclusions(
-                    ["600000", "600001"],
-                    {"exclude": ["st"], "start": "2023-11-13", "as_of": "2023-11-13"})
-        msg = str(ctx.exception)
-        self.assertIn("ST", msg)
-        self.assertIn("stock_meta", msg)
-
-    def test_source_and_snapshot_land_in_extra(self):
-        """判定依据（来源 + 快照时刻）要回传给报告层。"""
-        with patch.multiple(
-            universe.data,
-            list_universe_codes=lambda universe_mode="interval_data", start=None,
-            end=None: ["600000", "600001"],
-            load_names=lambda codes: {"600000": "ST测试", "600001": "正常"},
-            names_source_status=lambda: {"ok": True, "size": 2,
-                                        "source": "local.stock_meta",
-                                        "updated_at": SNAP, "age_hours": 3.0,
-                                        "error": ""},
-        ):
-            _codes, dropped, extra = universe._apply_exclusions(
-                ["600000", "600001"],
-                {"exclude": ["st"], "start": "2023-11-13", "as_of": "2023-11-13"})
-        self.assertEqual(dropped["st"], 1)
-        self.assertEqual(extra["st_name_source"], "local.stock_meta")
-        self.assertEqual(extra["st_name_updated_at"], SNAP)
 
 
 if __name__ == "__main__":

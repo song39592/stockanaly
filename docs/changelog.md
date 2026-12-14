@@ -6,6 +6,19 @@
 
 ### 新增
 
+- **ST/\*ST 改为 point-in-time 判定**（`app/st_intervals/st_intervals.json` +
+  `scripts/generate-st-intervals.ps1` + `strategies/core/data.py` +
+  `strategies/core/universe.py`）：从东方财富 `RPT_IPO_ABSTOCK` 历史简称生效序列
+  展开 **2431 段区间 / 1115 只曾戴帽票**（2005 年起，实测 14760 条名称记录），
+  按 `start_date <= 基准日 < end_date` 取当天状态，`end_date` 为 exclusive。
+  区间表是 ST 判定的**唯一口径**：当前 `stock_meta` 名称快照**完全退出**（不参与判定、
+  也不做交叉校验 —— 两份口径并存迟早漂移，快照滞后于摘帽日时运行层无论放行还是
+  warning 都是在容忍坏数据）→ ST 前视偏差已移除（`forward_looking` 不再含 ST）。
+  表缺/区间数不足 → 中止并提示重拷目录或重跑生成脚本；若表与现状冲突属数据错误，
+  重跑生成脚本刷新表，**不在运行层加 warning 强跑**。
+  数据源不是交易所公告原文，`ann_date` / `reason` 不可得；历史 ST 5% 涨跌停幅度
+  仍未覆盖（见 `todo/backlog.md` 第 4 条）。`SPEC_VERSION` 2026-12-14.b →
+  **2026-12-14.c**，`spec_signature` / `pool_signature` 纳入区间表指纹，旧报告不可比。
 - **应用端退市事件表接入 ST 判定**（`app/delist_events/delist_events.json` +
   `strategies/core/data.py` + `strategies/core/universe.py`）：表由沪深交易所公开接口生成
   （沪 163 行、深终止 214 行，去重后 **371 只**；深交所暂停上市当前为空表），
@@ -150,6 +163,11 @@
 
 ### 修复
 
+- **ST 区间表一致性校验不再被旧名称快照误伤**（⚠️ 已被本节顶部 2026-12-14.c 的
+  「快照完全退出 ST 判定」取代，**仅作历史记录**）：000698 / 300366 于 2026-12 初摘帽，
+  区间表已正确记录结束日，但本地 `stock_meta` 快照仍存旧 ST 名 → 当时的校验直接中止。
+  临时修法是「快照不早于摘帽日才判表残缺、旧快照落 `st_name_stale`」；最终决定是
+  **区间表单口径**，`st_names` / `st_name_coverage` / `st_name_stale` 字段已移除。
 - **`jwzz_cross_all` v1→v2：买入从「强势状态」改为真正的「上穿事件」**。
   - v1 用 `panel.bull`（当前 JWZZ > 阈值）构造买入集合，文档写着「上穿买」而代码是「大于即买」；
     v2 改用 `formulas/jwzz.jwzz_panel` 新增的 `up` 矩阵 —— 只在**上穿当天**买入、

@@ -642,6 +642,77 @@ def load_delist_events(codes: list[str] | None = None) -> dict[str, dict]:
     return {c: ev[c] for c in want if c in ev}
 
 
+# ---- ST/*ST 生效区间表（应用端静态表；后端只读这一份，不另建数据库副本）----------
+# 表在 `app/st_intervals/st_intervals.json`，由 scripts/generate-st-intervals.ps1
+# 从东方财富 RPT_IPO_ABSTOCK 历史简称序列展开。end_date 为 exclusive。
+_ST_INTERVAL_INTEGRITY = "STOCKPOOL_ST_INTERVALS_V1"
+_ST_INTERVAL_PATH = (_config.PROJECT_DIR / "app" / "st_intervals"
+                     / "st_intervals.json")
+_st_interval_cache: dict = {"by_code": {}, "status": {}}
+
+
+def _load_st_interval_json() -> None:
+    """读取并校验应用端 ST 区间表；坏表必须明确报错，不能静默当空表。"""
+    if _st_interval_cache["status"]:
+        return
+    st = {
+        "ok": False, "size": 0, "source": "client.app/st_intervals",
+        "path": str(_ST_INTERVAL_PATH), "generated_at": "", "fingerprint": "",
+        "error": "",
+    }
+    by_code: dict[str, list[dict]] = {}
+    try:
+        raw = json.loads(_ST_INTERVAL_PATH.read_text(encoding="utf-8-sig"))
+        if raw.get("integrity") != _ST_INTERVAL_INTEGRITY:
+            raise ValueError(f"完整性标记不符：{raw.get('integrity')!r}")
+        if int(raw.get("schema_version") or 0) < 1:
+            raise ValueError("schema_version 缺失或过小")
+        for row in raw.get("intervals") or []:
+            code = str(row.get("code") or "").strip().zfill(6)
+            st_type = str(row.get("st_type") or "")
+            start = str(row.get("start_date") or "").strip()
+            if not code or st_type not in ("st", "star_st") or not start:
+                continue
+            by_code.setdefault(code, []).append({
+                "st_type": st_type,
+                "name": str(row.get("name") or ""),
+                "start_date": start,
+                "end_date": str(row.get("end_date") or "").strip(),
+            })
+        if not by_code:
+            raise ValueError("表内没有可用 ST 区间")
+        size = sum(len(v) for v in by_code.values())
+        st.update({
+            "ok": True, "size": size,
+            "generated_at": str(raw.get("generated_at") or ""),
+            "fingerprint": hashlib.sha256("|".join(
+                f"{c}:{e['st_type']}:{e['start_date']}:{e['end_date']}"
+                for c in sorted(by_code) for e in sorted(
+                    by_code[c], key=lambda x: x["start_date"])
+            ).encode("utf-8")).hexdigest()[:8],
+        })
+    except Exception as exc:                       # noqa: BLE001 - 坏表留根因
+        st["error"] = f"{type(exc).__name__}: {exc}"
+    _st_interval_cache["by_code"] = by_code
+    _st_interval_cache["status"] = st
+
+
+def st_intervals_source_status() -> dict:
+    """ST 区间表的可用性（报告落盘 + 取不到时中止用）。"""
+    _load_st_interval_json()
+    return dict(_st_interval_cache["status"])
+
+
+def load_st_intervals(codes: list[str] | None = None) -> dict[str, list[dict]]:
+    """{code: [interval, ...]}；codes=None 取全表。只读应用端静态 JSON。"""
+    _load_st_interval_json()
+    by_code = _st_interval_cache["by_code"]
+    if codes is None:
+        return {c: list(v) for c, v in by_code.items()}
+    want = {str(c).strip().zfill(6) for c in codes if str(c).strip()}
+    return {c: list(by_code[c]) for c in want if c in by_code}
+
+
 def earliest_bar_dates() -> dict[str, str]:
     """{code: 最早日 K 日期}（raw 口径）。
 

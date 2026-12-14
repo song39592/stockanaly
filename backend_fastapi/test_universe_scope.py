@@ -6,8 +6,8 @@
   2. 微盘股按**区间起点**的市值判定（point-in-time，不用「今天的市值」）；
   3. 新股/次新股以**交易所公布的真实上市日**、从区间起点起算：基准日之后才上市的票要剔掉；
   4. 每项剔除了多少只**必须回传**（否则报告无法自证样本）；
-  5. 口径说明必须点明前视偏差与数据限制（ST 用当前名单 / 股本只有当前值 /
-     上市日来源与覆盖率 / 兜底只数）。
+  5. ST/*ST 按应用端区间表取基准日状态（point-in-time，不再用当前名单）；
+  6. 口径说明必须点明数据限制（股本只有当前值 / 上市日来源与覆盖率 / 兜底只数）。
 """
 from __future__ import annotations
 
@@ -60,11 +60,6 @@ class TestExclusions(unittest.TestCase):
         def _list_universe_codes(universe_mode="interval_data", start=None, end=None):
             return list(BASE)
 
-        def _load_names(codes):
-            # 名单必须**覆盖全部**待判定代码：覆盖不足会中止（见 TestStNameUnavailable）
-            return {"600000": "ST测试", "600001": "*ST测试", "300001": "正常",
-                    "688001": "正常", "000002": "正常"}
-
         def _load_listing_dates(codes):
             # **真实上市日**（交易所公布口径）：
             # 600001 上市于基准日前 73 天（新股）、300001 基准日**之后**才上市、
@@ -84,10 +79,24 @@ class TestExclusions(unittest.TestCase):
                     {"shares_source": "latest", "fallback_codes": 1,
                      "price_date": as_of})
 
+        def _load_st_intervals(codes=None):
+            # 默认：600000 是 ST、600001 是 *ST（至今仍生效），其余从未戴帽。
+            all_map = {
+                "600000": [{"st_type": "st", "name": "ST测试",
+                            "start_date": "2020-01-01", "end_date": ""}],
+                "600001": [{"st_type": "star_st", "name": "*ST测试",
+                            "start_date": "2020-01-01", "end_date": ""}],
+            }
+            if codes is None:
+                return all_map
+            return {c: all_map[c] for c in codes if c in all_map}
+
         p = {"list_universe_codes": _list_universe_codes,
-             "load_names": _load_names,
-             "names_source_status": lambda: {"ok": True, "size": len(BASE),
-                                             "source": "test", "error": ""},
+             "st_intervals_source_status": lambda: {"ok": True, "size": 1000,
+                                                    "source": "test.st_intervals",
+                                                    "generated_at": "2026-12-14",
+                                                    "fingerprint": "stfp", "error": ""},
+             "load_st_intervals": _load_st_intervals,
              "load_delist_events": lambda codes=None: {},
              "delist_source_status": lambda: {"ok": True, "size": 1,
                                               "source": "test.delist",
@@ -136,24 +145,39 @@ class TestExclusions(unittest.TestCase):
         self.assertEqual(dropped["st"], 1)
         self.assertEqual(dropped["star_st"], 1)
 
-    def test_delist_name_fix_restores_st(self):
-        """当前名已改成「XX退」的票，用退市时名称恢复 ST 判定并落盘修正只数。"""
+    def test_st_ignores_delist_events_and_current_names(self):
+        """ST 判定唯一口径 = 区间表；退市事件表与当前名称快照都不参与。"""
         patches, _ = self._patched(
-            load_names=lambda codes: {"600000": "退市测试", "600001": "*ST测试",
-                                      "300001": "正常", "688001": "正常",
-                                      "000002": "正常"},
             load_delist_events=lambda codes=None: {
                 "600000": {"name": "*ST测试", "list_date": "2020-01-01",
                            "delist_date": "2026-01-01", "status": "终止上市",
                            "source": "test"}},
+            load_st_intervals=lambda codes=None: {
+                "600000": [{"st_type": "star_st", "name": "*ST测试",
+                            "start_date": "2020-01-01", "end_date": ""}],
+            },
         )
         with patches:
             _codes, dropped, extra = universe._apply_exclusions(
+                list(BASE), _spec(exclude=["st", "star_st", "delist"]))
+        self.assertEqual(dropped["star_st"], 1)   # 只看区间表：600000 仍 *ST
+        self.assertEqual(dropped.get("st", 0), 0)
+        self.assertNotIn("delist_name_fix", extra)
+        self.assertNotIn("st_name_stale", extra)
+
+    def test_st_uses_interval_at_as_of_not_current_name(self):
+        """基准日之后才戴帽的票不能按当前名单提前剔掉（ST 前视偏差已去掉）。"""
+        patches, _ = self._patched(
+            load_st_intervals=lambda codes=None: {
+                "600001": [{"st_type": "star_st", "name": "*ST测试",
+                            "start_date": "2024-01-01", "end_date": ""}],
+            },
+        )
+        with patches:
+            codes, dropped, _extra = universe._apply_exclusions(
                 list(BASE), _spec(exclude=["st", "star_st"]))
-        self.assertEqual(dropped["star_st"], 2)      # 600001 + 退市时名带 *ST 的 600000
-        self.assertEqual(dropped["st"], 0)
-        self.assertEqual(extra["delist_hit"], 1)
-        self.assertEqual(extra["delist_name_fix"], 1)
+        self.assertIn("600001", codes)          # as_of=2023-11-13 尚未戴帽
+        self.assertEqual(dropped.get("star_st", 0), 0)
 
     def test_delist_at_as_of_removed_future_retained(self):
         """退市剔除：delist_date == 基准日要剔；基准日之后才退市的必须保留。
@@ -224,9 +248,11 @@ class TestBuildDetail(unittest.TestCase):
         self._patches = patch.multiple(
             universe.data,
             list_universe_codes=lambda universe_mode="interval_data", start=None, end=None: list(BASE),
-            load_names=lambda codes: {c: "正常" for c in BASE},
-            names_source_status=lambda: {"ok": True, "size": len(BASE),
-                                         "source": "test", "error": ""},
+            st_intervals_source_status=lambda: {"ok": True, "size": 1000,
+                                                "source": "test.st_intervals",
+                                                "generated_at": "2026-12-14",
+                                                "fingerprint": "stfp", "error": ""},
+            load_st_intervals=lambda codes=None: {},
             load_delist_events=lambda codes=None: {},
             delist_source_status=lambda: {"ok": True, "size": 1,
                                           "source": "test.delist",
@@ -254,7 +280,7 @@ class TestBuildDetail(unittest.TestCase):
         self.assertEqual(detail["filtered_count"], len(codes))
         self.assertEqual(detail["as_of"], "2023-11-13")
         self.assertEqual(detail["exclude"], ["micro", "st"])
-        self.assertEqual(detail["forward_looking"], ["st"])
+        self.assertEqual(detail["forward_looking"], [])     # ST 已走区间表
         self.assertIn("dropped", detail)
 
     def test_detail_does_not_judge_availability(self):
@@ -268,12 +294,12 @@ class TestBuildDetail(unittest.TestCase):
         self.assertNotIn("skipped_insufficient", detail)
 
     def test_note_declares_bias_and_limits(self):
-        """口径说明必须点明：前视偏差 + 股本当前值 + 上市日近似。"""
+        """口径说明必须点明：ST 区间表（唯一口径）+ 股本当前值 + 上市日近似。"""
         _codes, detail = universe.build_detail(
             _spec(exclude=["st", "ipo", "micro"]), force=True)
         note = universe.scope_note(detail)
         self.assertIn("2023-11-13", note)          # 判定基准日
-        self.assertIn("当前", note)                 # ST 用当前名单
+        self.assertIn("生效区间表", note)          # ST 唯一口径 = 区间表
         self.assertIn("上市日", note)               # 上市日近似
         self.assertIn("剔除明细", note)             # 每项只数
 
@@ -286,19 +312,23 @@ class TestBuildDetail(unittest.TestCase):
         self.assertTrue(detail["delist_events"]["used"])
 
 
-class TestStNameUnavailable(unittest.TestCase):
-    """ST 名称名单取不到 / 覆盖不足 → **必须中止**，不能静默降级（实测踩出来的坑）。
+class TestStDataUnavailable(unittest.TestCase):
+    """ST 区间表 / 退市表取不到 → **必须中止**，不能静默降级。
 
-    旧口径会静默降级成「一只 ST 都没剔」→ 报告的剔除明细里只是没有 st 这一项，
+    旧口径静默降级成「一只 ST 都没剔」→ 报告的剔除明细里只是没有 st 这一项，
     口径指纹也算不出差别 → 两份报告「看起来同口径」而池子差 126 只、收益差 5%。
-    现在：勾了剔除、名单却拿不到 → 明确中止，并给出可操作的下一步。
+    现在：勾了剔除但依赖数据拿不到 → 明确中止，并给可操作的下一步。
+    ST 判定只有区间表一个来源，当前名称快照不参与、也不做交叉校验。
     """
 
-    def _patches(self, names_status, names_map, **over):
+    def _patches(self, **over):
         p = {
             "list_universe_codes": lambda universe_mode="interval_data", start=None, end=None: list(BASE),
-            "load_names": lambda codes: names_map,
-            "names_source_status": lambda: names_status,
+            "st_intervals_source_status": lambda: {"ok": True, "size": 1000,
+                                                   "source": "test.st_intervals",
+                                                   "generated_at": "2026-12-14",
+                                                   "fingerprint": "stfp", "error": ""},
+            "load_st_intervals": lambda codes=None: {},
             "load_delist_events": lambda codes=None: {},
             "delist_source_status": lambda: {"ok": True, "size": 1,
                                              "source": "test.delist", "error": ""},
@@ -313,37 +343,23 @@ class TestStNameUnavailable(unittest.TestCase):
         p.update(over)
         return patch.multiple(universe.data, **p)
 
-    def test_unavailable_names_abort(self):
-        p = self._patches({"ok": False, "size": 0, "error": "Timeout"}, {})
-        with p:
-            with self.assertRaises(universe.ScopeDataUnavailable) as cm:
-                universe._apply_exclusions(list(BASE), _spec(exclude=["st", "star_st"]))
-        msg = str(cm.exception)
-        self.assertIn("取不到", msg)
-        self.assertIn("取消", msg)          # 必须给出可操作的下一步
-
-    def test_unavailable_delist_table_aborts(self):
-        """客户端退市事件表缺失/损坏 → 中止，不能让退市票的 ST 判定悄悄漂移。"""
+    def test_unavailable_st_interval_table_aborts(self):
+        """ST 区间表缺失/残缺 → 中止，不能退回「按当前名单判定」的旧口径。"""
         p = self._patches(
-            {"ok": True, "size": len(BASE), "source": "test", "error": ""},
-            {c: "正常" for c in BASE},
-            load_delist_events=lambda codes=None: {},
-            delist_source_status=lambda: {"ok": False, "size": 0,
-                                          "source": "client.app/delist_events",
-                                          "error": "文件缺失"},
+            st_intervals_source_status=lambda: {"ok": False, "size": 0,
+                                                "source": "client.app/st_intervals",
+                                                "error": "文件缺失"},
         )
         with p:
             with self.assertRaises(universe.ScopeDataUnavailable) as cm:
                 universe._apply_exclusions(list(BASE), _spec(exclude=["st"]))
         msg = str(cm.exception)
-        self.assertIn("delist_events.json", msg)
-        self.assertIn("重新拷贝", msg)
+        self.assertIn("st_intervals.json", msg)
+        self.assertIn("取消", msg)
 
     def test_unavailable_delist_table_aborts_for_delist_only(self):
         """只勾「剔除退市」但表缺失/损坏 → 中止，不能静默当成「没有退市票」。"""
         p = self._patches(
-            {"ok": True, "size": len(BASE), "source": "test", "error": ""},
-            {c: "正常" for c in BASE},
             delist_source_status=lambda: {"ok": False, "size": 0,
                                           "source": "client.app/delist_events",
                                           "error": "文件缺失"},
@@ -355,24 +371,31 @@ class TestStNameUnavailable(unittest.TestCase):
         self.assertIn("delist_events.json", msg)
         self.assertIn("取消", msg)
 
-    def test_low_coverage_aborts(self):
-        p = self._patches({"ok": True, "size": 5, "error": ""},
-                           {"600000": "正常"})          # 只覆盖 1/5 = 20%
+    def test_st_interval_size_too_small_aborts(self):
+        p = self._patches(
+            st_intervals_source_status=lambda: {"ok": True, "size": 10,
+                                                "source": "client.app/st_intervals",
+                                                "error": ""},
+        )
         with p:
             with self.assertRaises(universe.ScopeDataUnavailable) as cm:
                 universe._apply_exclusions(list(BASE), _spec(exclude=["st"]))
-        self.assertIn("覆盖", str(cm.exception))
+        self.assertIn("区间数不足", str(cm.exception))
 
     def test_full_coverage_passes_and_reports(self):
-        names = {"600000": "ST测试", "600001": "*ST测试", "300001": "正常",
-                 "688001": "正常", "000002": "正常"}
-        p = self._patches({"ok": True, "size": 5, "error": ""}, names)
+        intervals = {
+            "600000": [{"st_type": "st", "name": "ST测试",
+                        "start_date": "2020-01-01", "end_date": ""}],
+            "600001": [{"st_type": "star_st", "name": "*ST测试",
+                        "start_date": "2020-01-01", "end_date": ""}],
+        }
+        p = self._patches(load_st_intervals=lambda codes=None: intervals)
         with p:
             _codes, dropped, extra = universe._apply_exclusions(
                 list(BASE), _spec(exclude=["st", "star_st"]))
         self.assertEqual(dropped["st"], 1)
         self.assertEqual(dropped["star_st"], 1)
-        self.assertEqual(extra["st_name_coverage"], 1.0)
+        self.assertEqual(extra["st_interval_fingerprint"], "stfp")
 
     def test_note_declares_st_not_excluded(self):
         """没勾 ST 剔除 → 口径说明必须**显式写明**，否则读者会以为「本来就没有 ST」。"""
@@ -398,9 +421,6 @@ class TestListingDateUnavailable(unittest.TestCase):
         return patch.multiple(
             universe.data,
             list_universe_codes=lambda universe_mode="interval_data", start=None, end=None: list(BASE),
-            load_names=lambda codes: {c: "正常" for c in BASE},
-            names_source_status=lambda: {"ok": True, "size": len(BASE),
-                                         "source": "test", "error": ""},
             load_listing_dates=lambda codes: listing_map,
             listing_source_status=lambda: status,
             earliest_bar_dates=lambda: (fallback or {}),
@@ -486,9 +506,11 @@ class TestPoolSignature(unittest.TestCase):
         self._patches = patch.multiple(
             universe.data,
             list_universe_codes=lambda universe_mode="interval_data", start=None, end=None: list(BASE),
-            load_names=lambda codes: {c: "正常" for c in BASE},
-            names_source_status=lambda: {"ok": True, "size": len(BASE),
-                                         "source": "test", "error": ""},
+            st_intervals_source_status=lambda: {"ok": True, "size": 1000,
+                                                "source": "test.st_intervals",
+                                                "generated_at": "2026-12-14",
+                                                "fingerprint": "stfp", "error": ""},
+            load_st_intervals=lambda codes=None: {},
             load_delist_events=lambda codes=None: {},
             delist_source_status=lambda: {"ok": True, "size": 1,
                                           "source": "test.delist",
@@ -573,9 +595,11 @@ class TestPreviewEqualsRun(unittest.TestCase):
         self._patches = patch.multiple(
             universe.data,
             list_universe_codes=lambda universe_mode="interval_data", start=None, end=None: list(BASE),
-            load_names=lambda codes: {c: "正常" for c in BASE},
-            names_source_status=lambda: {"ok": True, "size": len(BASE),
-                                         "source": "test", "error": ""},
+            st_intervals_source_status=lambda: {"ok": True, "size": 1000,
+                                                "source": "test.st_intervals",
+                                                "generated_at": "2026-12-14",
+                                                "fingerprint": "stfp", "error": ""},
+            load_st_intervals=lambda codes=None: {},
             load_delist_events=lambda codes=None: {},
             delist_source_status=lambda: {"ok": True, "size": 1,
                                           "source": "test.delist",

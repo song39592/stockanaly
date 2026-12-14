@@ -38,6 +38,8 @@ launcher/              36 个 .cs → 一个 exe（stockpool.exe）
 
 app/delist_events/      应用端静态数据（整目录分发）
   delist_events.json    退市表（只读）
+app/st_intervals/       应用端静态数据（整目录分发）
+  st_intervals.json     ST/*ST 生效区间表（只读；后端按基准日取状态）
 
 backend_fastapi/
   main.py              入口：单实例锁 → 迁移/建表/指纹/签名 → 容错挂载 11 组路由 → /health
@@ -108,6 +110,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 | 指标数值基准 | `indicators/_golden.json` | `test_indicators_golden.py` |
 | 回测范围口径（剔除规则 / 判定基准日 / 市值） | `strategies/core/universe.py` | `strategies_routes.py`（只调 `spec_from_request`） |
 | 退市事件 | `app/delist_events/` | `data.py`→`universe.py` |
+| ST/\*ST 生效区间 | `app/st_intervals/` + `universe.st_type_at` | `data.py`→`universe.py`；**唯一口径**，当前名单不参与判定 |
 | 数据库表结构 | `docs/database.md` | 建表代码在 `core/db.py` / `core/price_store.py` |
 | 用户本地设置 | `launcher/UserSettings.cs` | `launcher/StockPoolLauncher.cs` |
 | 语义色调色板 | `launcher/Palette.cs` | `launcher/KLineChart.cs` 等 |
@@ -115,26 +118,22 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 
 ## 五、launcher：一个主类一个文件 + 同步 build_exe.bat
 
-- 主窗体是分部的（`StockPoolLauncher.cs` + `StockPage.*.cs` 等）；**新抽出来的控件 / 面板类放独立顶层文件**
-  （如 `launcher\ChipPanel.cs`、`launcher\KLineChart.cs`），不要塞回 `MainForm` 里当嵌套类。
-- 嵌套类只在「外部完全用不到」时保留；一旦别的顶层类要用，就必须提升为顶层 `internal` 类型，
-  并**一起提升它的基类**（如 `ChartControl`）与依赖的其它嵌套类型（如 `KBar` / `KMark`），
-  否则编译期报 CS0246（类型找不到）。顶层类放 `namespace StockPool` 下、标 `internal`。
-- **新增或删除顶层 .cs 后必须同步改 `build_exe.bat`** —— 它是**显式源文件清单**（不是通配符），
-  否则新类不会进 exe（表现为「改了没生效」）。改完重跑 `build_exe.bat` 重新生成 `stockpool.exe`；
-  **发布版 exe 要入库**（见 `git-workflow.md`）。
+- 主窗体分部（`StockPoolLauncher.cs` + `StockPage.*.cs`）；新控件/面板放独立顶层文件
+  （如 `ChipPanel.cs`、`KLineChart.cs`），别塞回 `MainForm` 当嵌套类。
+- 嵌套类只「外部完全用不到」时保留；被顶层用到就提升为顶层 `internal`（连基类
+  `ChartControl`、依赖类型 `KBar/KMark` 一起提升），否则 CS0246；放 `namespace StockPool`。
+- **增删顶层 .cs 必须同步 `build_exe.bat`**（显式清单、非通配符），否则新类不入 exe；
+  改完重编 `stockpool.exe`，发布版入库（见 `git-workflow.md`）。
 
 ## 六、单一来源模块的坑（对应第四节的行）
 
 - `core/bars_schema.py` —— ⚠️ 新增量纲为「价」的列（如成交额）时，必须同时加进 `PRICE_SCALED_COLUMNS`
   （见 `backend-conventions.md` §三）。
-- `core/indices.py` —— 指数**不是股票**：code 带市场前缀（`sh000001`），落独立表 `index_bars`。
-  「是不是指数」的判定只此一份；前端只做**形态**镜像（清单走 `/api/history/indices`），
-  别在 C# 里再抄一份清单 —— 两份清单迟早漂移。
+- `core/indices.py` —— 指数不是股票：code 带前缀（`sh000001`），独立表 `index_bars`。判定只此一份；
+  前端清单走 `/api/history/indices`，别在 C# 再抄一份（两份迟早漂移）。
 - `core/tdx_reader.py` —— ⚠️ `detect()` 必须**轻量**（秒级，被「目录是否可用」的热路径反复调用）；
   全量覆盖度走 `coverage_stats()`，**不要**把全扫塞进 `detect()`。
-  覆盖度里的「最新日」以**众数**（`last_mode`）为准而非最大日期（刚下载完常见「只有 1 只
-  更新到今天」，按 max 显示既难看又误导）。
+  覆盖度「最新日」取众数 `last_mode` 而非 max（刚下载完常见仅 1 只更新到今天，max 误导）。
 
 ## 七、后端插件包（指标 / 策略 / 筹码）
 

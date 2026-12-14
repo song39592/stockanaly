@@ -91,6 +91,7 @@ function Test-Cmd {
   - `stockpool.exe`
   - `launcher\install_env.ps1`（安装脚本）
   - `app\delist_events\`
+  - `app\st_intervals\`
   - `backend_fastapi\`（含 `requirements.txt`）
   - `agent_dsh\`（AI 服务）
 - 改 `launcher\*` / 后端入口 → 目标设备重拷整目录（换 exe 无效）。

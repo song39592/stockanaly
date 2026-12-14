@@ -86,24 +86,14 @@
   - 若将来拿到历史 ST 名单：判定口径仍要在 `core/limit_price.py` **一处**实现
     （按日期 + 板块取幅度），不要在策略层或统计层另写一份。
 
-- [ ] **5. 历史 ST/\*ST 生效区间表（触发时间段）—— 当前不做，先挂待办**
-  - 背景：回测范围现在只按**当前** `stock_meta` 名称判定 ST/\*ST
-    （`strategies/core/universe.py:303`，前视偏差已显式声明），拿不到
-    「某代码何时被实施 ST/\*ST、何时撤销」的生效区间 → 中途才戴帽的票
-    会被整段历史纳入，无法做真正的 point-in-time 剔除。
-  - 数据源结论（2026-12-14 核对）：Tushare `pro.namechange()` 的输出
-    `start_date/end_date/change_reason`、`pro.st()` 的 `imp_date/st_type`、
-    `pro.stock_st(trade_date=...)` 可取历史；但**当前无 Tushare 资源**。
-    AKShare `stock_zh_a_st_em()` 只有当日快照；`stock_info_change_name()`
-    只有名称序列、无起止日/原因；`stock_info_sz_change_name()` 文档标注
-    暂无上交所数据 → **不能冒充完整历史区间表**。
-  - 目标：若将来要做，以上交所/深交所/巨潮公告为权威源，抽
-    `ann_date / effective_date / end_date / event_type / name_before /
-    name_after / reason / source_url`，展开成 `st_interval`；用当前
-    `stock_zh_a_st_em()` 校验最新状态；覆盖率不足必须中止，不得静默当
-    「本来就没有 ST」。判定统一收敛到 `core/` 单一来源，口径变更 bump
-    `universe.SPEC_VERSION`。
-  - 验收：① 随机抽 20 只历史戴帽票，公告生效日与区间逐条一致；
-    ② `stock_zh_a_st_em()` 当前名单与区间表最新状态一致；
-    ③ 回测报告写出状态源、覆盖率与不可比标记；
-    ④ 未覆盖时回测中止并给可操作下一步。
+- [x] **5. 历史 ST/\*ST 生效区间表（已完成，2026-12-14）**
+  - 数据源改用东方财富 `RPT_IPO_ABSTOCK` 历史简称生效序列（全市场 14760 条），
+    由 `scripts/generate-st-intervals.ps1` 展开为 `app/st_intervals/st_intervals.json`：
+    **2431 段区间 / 1115 只曾戴帽票**；抽查 600589 / 603030 / 600608 与已知戴帽史一致。
+    非交易所公告原文 → `ann_date` / `reason` 不可得；历史 ST 5% 涨跌停幅度仍属第 4 条。
+  - 判定收敛到 `universe.st_type_at`（`start_date <= as_of < end_date`），区间表为
+    **唯一口径**：当前 `stock_meta` 名称快照不参与判定、也不做交叉校验；
+    表缺/区间数不足 → 中止（表与现状冲突属数据错误 → 重跑生成脚本刷新表）。
+    `SPEC_VERSION` 2026-12-14.b → 2026-12-14.c，`forward_looking` 不再含 ST。
+  - 未完成项：公告级 `ann_date/reason/source_url` 与 20 只随机公告逐条核对
+    仍待拿到交易所/巨潮公告源后补；当前以东方财富名称生效日为准，无二次校验。

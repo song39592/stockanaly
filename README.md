@@ -93,6 +93,8 @@ stockanaly/                        # 项目根目录
 │   └── install_env.ps1            #   环境安装脚本（带 # INTEGRITY 标记）
 ├── app/delist_events/             # 应用端静态数据：退市事件表（后端只读；整目录分发）
 │   └── delist_events.json
+├── app/st_intervals/              # 应用端静态数据：ST/*ST 生效区间表（point-in-time）
+│   └── st_intervals.json
 ├── frontend/                      # 按页面分目录，每个目录下都是 index.html
 │   ├── home/                      #   股票池追踪（主页面）
 │   ├── chip-scr/                  #   SCR 选股
