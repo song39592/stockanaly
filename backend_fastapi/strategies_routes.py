@@ -60,6 +60,25 @@ def list_codes():
     return {"codes": sdata.list_universe_codes()}
 
 
+@router.get("/st-intervals/status")
+def st_intervals_status():
+    """ST 区间表状态：来源 / 落盘时刻 / 指纹 / 是否可用（不联网、只读本地表）。"""
+    return {"ok": True, **sdata.st_intervals_source_status()}
+
+
+@router.post("/st-intervals/refresh")
+def st_intervals_refresh():
+    """手动重拉 ST 区间表：联网校验通过后原子替换本地表；失败保留旧表并回 error。
+
+    与启动预热 / 季度调度共用 `data.refresh_st_intervals` 一份实现；
+    返回 ok=False 时是 HTTP 502（数据源问题，不是请求错误），旧表仍可用。
+    """
+    result = sdata.refresh_st_intervals(force=True)
+    if not result.get("ok"):
+        return JSONResponse(status_code=502, content={"ok": False, **result})
+    return {"ok": True, **result}
+
+
 def _resolve_codes(req: BacktestRequest):
     """把请求解析成最终回测代码列表 + 范围明细。
 

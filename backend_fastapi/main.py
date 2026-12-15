@@ -261,6 +261,14 @@ try:
 except Exception as exc:                 # noqa: BLE001 - 预热失败不影响正常启动
     logger.debug("交易日历预热失败（不影响启动）：%s", exc)
 
+# ST/*ST 生效区间表：后台线程预热（换设备首次无表 → 联网拉取落盘）+ 季度自动刷新。
+# 首次拉取在未命中时联网、可能数秒；放守护线程不阻塞 /health。判定口径仍只读这一张表。
+try:
+    from strategies.core import data as _st_data
+    _st_data.start_st_interval_scheduler()
+except Exception as exc:                 # noqa: BLE001 - 刷新失败不影响启动，用时再拉
+    logger.debug("ST 区间表刷新调度启动失败（不影响启动）：%s", exc)
+
 
 @app.get("/health")
 def health():

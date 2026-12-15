@@ -146,16 +146,19 @@ codes, detail = universe.build_detail(spec)   # detail 含每项剔除只数与�
   自然结束，不用未来信息提前删掉它当时还在交易的行情。
   单次回测无论只勾退市、还是同时勾 ST，来源/指纹只落盘一份（`delist_meta`）；
   日期无法解析的行计数落盘（`delist_bad_date`），不悄悄按「未退市」放行。
-- 🆕 **ST/\*ST 改为应用端生效区间表**（2026-12-14.c 起，取代「当前名单」口径）。
-  表在 `app/st_intervals/st_intervals.json`（东方财富 `RPT_IPO_ABSTOCK` 历史简称序列
-  展开，实测 14760 条名称记录 → **2431 段区间 / 1115 只曾戴帽票**），随整目录分发、
-  后端只读；生成脚本 `scripts/generate-st-intervals.ps1`。
+- 🆕 **ST/\*ST 改为生效区间表**（2026-12-14.c 起，取代「当前名单」口径；2026-12-15 起
+  迁到数据目录 `state/st_intervals.json`，联网拉取落盘）。东方财富 `RPT_IPO_ABSTOCK`
+  历史简称序列展开，实测 14760 条名称记录 → **2431 段区间 / 1115 只曾戴帽票**；
+  生成逻辑单一实现在 `strategies/core/data.py`（原 PowerShell 脚本已删）。
+  刷新三路径：① 启动后台预热；② 超过 90 天季度自动重拉；③ 手动接口
+  `POST /api/strategies/st-intervals/refresh`。失败保留旧表并留根因，成功才原子替换；
+  换设备首次无表 → 拉取落盘（旧 `app/st_intervals/` 若存在会一次性迁移）。
   判定：`start_date <= as_of < end_date`（`end_date` 为 exclusive、空串表示至今生效），
   取当天 `st` / `star_st` 状态 → **point-in-time，前视偏差已移除**。
   当前 `stock_meta` 名称快照**完全退出 ST 判定**：不参与判定、也不做交叉校验
   （两份口径并存迟早漂移；快照滞后于摘帽日时，运行层无论放行还是 warning 都是在容忍坏数据）；
-  表缺 / 区间数 < `ST_INTERVAL_MIN` → `ScopeDataUnavailable`；表与现状冲突属数据错误，
-  重跑生成脚本刷新表，不在运行层加 warning 强跑。
+  表缺 / 区间数不足 → `ScopeDataUnavailable`（提示手动重拉或重启自动重试），
+  不在运行层加 warning 强跑。
   报告落盘 `scope.exclusion.st_intervals`（来源/区间数/生成日/指纹/是否使用）为**唯一依据**；
   `forward_looking` 不再含 ST。
   ⚠️ 数据源非交易所公告原文，`ann_date` / `reason` 不可得；**历史 ST 5% 涨跌停幅度
@@ -208,7 +211,7 @@ codes, avail = universe.filter_available(codes, start, end) # 注入判定（唯
 |---|---|---|
 | 微盘股 | 区间起点当日的总市值（收盘价取该日前最近一个交易日） | 价格已回到区间起点 ✅；**股本只有当前值**（数据源不提供历史股本）⚠️ |
 | 新股 / 次新股 | **交易所公布的真实上市日**距**区间起点**的天数 | 基准日已回到区间起点 ✅；上市日是**真实主数据**（非近似）✅；少数不在交易所当前上市表的票（已退市等）走「库里最早日K」**保守兜底**（偏多剔）⚠️ |
-| ST / \*ST | **应用端生效区间表**（`app/st_intervals/`，按区间起点取当天状态） | 否 —— 2026-12-14.c 起 point-in-time；当前名单只做完整性校验 ✅（历史 ST 5% 涨跌停幅度仍未覆盖 ⚠️） |
+| ST / \*ST | **生效区间表**（数据目录 `state/`，联网拉取落盘，按区间起点取当天状态） | 否 —— point-in-time；当前名单不参与判定 ✅（历史 ST 5% 涨跌停幅度仍未覆盖 ⚠️） |
 | 退市 | 应用端退市事件表的 `delist_date ≤ 区间起点` | 否 —— 只用基准日已生效的事件；中途退市的票保留到行情自然结束 ✅ |
 | 创业板 / 科创板 / 北交所 | 代码前缀 | 否 |
 

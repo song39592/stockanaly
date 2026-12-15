@@ -86,14 +86,15 @@
   - 若将来拿到历史 ST 名单：判定口径仍要在 `core/limit_price.py` **一处**实现
     （按日期 + 板块取幅度），不要在策略层或统计层另写一份。
 
-- [x] **5. 历史 ST/\*ST 生效区间表（已完成，2026-12-14）**
-  - 数据源改用东方财富 `RPT_IPO_ABSTOCK` 历史简称生效序列（全市场 14760 条），
-    由 `scripts/generate-st-intervals.ps1` 展开为 `app/st_intervals/st_intervals.json`：
-    **2431 段区间 / 1115 只曾戴帽票**；抽查 600589 / 603030 / 600608 与已知戴帽史一致。
+- [x] **5. 历史 ST/\*ST 生效区间表（已完成，2026-12-14；2026-12-15 转运行期拉取）**
+  - 数据源为东方财富 `RPT_IPO_ABSTOCK` 历史简称生效序列（全市场 14760 条），
+    由 `strategies/core/data.py` 的 Python 单一实现展开并落盘到数据目录
+    `state/st_intervals.json`：**2431 段区间 / 1115 只曾戴帽票**；抽查 600589 / 603030 /
+    600608 与已知戴帽史一致。原 PowerShell 脚本与 app/ 静态表已移除。
     非交易所公告原文 → `ann_date` / `reason` 不可得；历史 ST 5% 涨跌停幅度仍属第 4 条。
   - 判定收敛到 `universe.st_type_at`（`start_date <= as_of < end_date`），区间表为
     **唯一口径**：当前 `stock_meta` 名称快照不参与判定、也不做交叉校验；
-    表缺/区间数不足 → 中止（表与现状冲突属数据错误 → 重跑生成脚本刷新表）。
-    `SPEC_VERSION` 2026-12-14.b → 2026-12-14.c，`forward_looking` 不再含 ST。
+    表缺/区间数不足 → 中止。首次联网拉取落盘、启动预热 + 季度（90 天）刷新 +
+    手动接口三路径，失败保留旧表。`SPEC_VERSION` → 2026-12-15.a，`forward_looking` 不含 ST。
   - 未完成项：公告级 `ann_date/reason/source_url` 与 20 只随机公告逐条核对
     仍待拿到交易所/巨潮公告源后补；当前以东方财富名称生效日为准，无二次校验。

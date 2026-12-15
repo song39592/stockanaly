@@ -91,9 +91,9 @@ function Test-Cmd {
   - `stockpool.exe`
   - `launcher\install_env.ps1`（安装脚本）
   - `app\delist_events\`
-  - `app\st_intervals\`
   - `backend_fastapi\`（含 `requirements.txt`）
   - `agent_dsh\`（AI 服务）
+- ST 表不随分发（`state/` 首次拉取、季刷新）。
 - 改 `launcher\*` / 后端入口 → 目标设备重拷整目录（换 exe 无效）。
 - **换设备不用人工跑命令**：启动时依赖检查通过后，启动器会补跑一次
   `install_env.ps1 -ConfigOnly`，自愈运行期产物里残留的旧机器绝对路径

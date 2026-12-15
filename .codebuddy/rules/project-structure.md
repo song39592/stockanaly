@@ -38,8 +38,9 @@ launcher/              36 个 .cs → 一个 exe（stockpool.exe）
 
 app/delist_events/      应用端静态数据（整目录分发）
   delist_events.json    退市表（只读）
-app/st_intervals/       应用端静态数据（整目录分发）
-  st_intervals.json     ST/*ST 生效区间表（只读；后端按基准日取状态）
+
+数据目录 state/（不随分发）
+  st_intervals.json     ST/*ST 区间表：首次拉取、季度刷新（唯一口径）
 
 backend_fastapi/
   main.py              入口：单实例锁 → 迁移/建表/指纹/签名 → 容错挂载 11 组路由 → /health
@@ -110,7 +111,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 | 指标数值基准 | `indicators/_golden.json` | `test_indicators_golden.py` |
 | 回测范围口径（剔除规则 / 判定基准日 / 市值） | `strategies/core/universe.py` | `strategies_routes.py`（只调 `spec_from_request`） |
 | 退市事件 | `app/delist_events/` | `data.py`→`universe.py` |
-| ST/\*ST 生效区间 | `app/st_intervals/` + `universe.st_type_at` | `data.py`→`universe.py`；**唯一口径**，当前名单不参与判定 |
+| ST/\*ST 生效区间 | `state/st_intervals.json`（拉取落盘）+ `universe.st_type_at` | `data.py`→`universe.py`；**唯一口径**，当前名单不参与判定 |
 | 数据库表结构 | `docs/database.md` | 建表代码在 `core/db.py` / `core/price_store.py` |
 | 用户本地设置 | `launcher/UserSettings.cs` | `launcher/StockPoolLauncher.cs` |
 | 语义色调色板 | `launcher/Palette.cs` | `launcher/KLineChart.cs` 等 |

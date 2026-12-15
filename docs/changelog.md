@@ -17,6 +17,23 @@
 
 ### 新增
 
+- **ST 区间表从静态分发改为运行期联网拉取**（`strategies/core/data.py` +
+  `universe.py` + `strategies_routes.py` + `main.py`）：表从 `app/st_intervals/`
+  迁到数据目录 `state/st_intervals.json`，不再随分发单元拷贝 —— 换设备首次启动时
+  联网拉取落盘（原 app/ 表若存在会一次性迁移，老用户平滑升级）。刷新三路径：
+  ① 启动后台预热；② 超过 90 天季度自动重拉；③ 手动接口
+  `POST /api/strategies/st-intervals/refresh`（配 `GET .../status` 只读）。
+  生成逻辑从 PowerShell 脚本收敛为 `data.py` 内**一份** Python 实现（东方财富
+  `RPT_IPO_ABSTOCK` 历史简称序列 → ST 状态区间，纯字符串判定，不用大模型/人工核对）；
+  拉取校验通过才原子替换旧表，失败保留旧表并留根因、上层仍中止不静默降级。
+  判定口径不变（`start_date <= 基准日 < end_date`，point-in-time），
+  但来源与新鲜度机制变了 → `st_interval_source` 落盘值 `client.app/st_intervals`
+  → `local.state/st_intervals`，`spec_signature` 的 `ST=` 标识同步改变，
+  `SPEC_VERSION` 2026-12-14.c → **2026-12-15.a**，旧报告不可直接比。
+  同步移除 `app/st_intervals/` 与 `scripts/generate-st-intervals.ps1`，更新分发单元规则
+  （`cross-device-portability.md` §七）与目录地图（`project-structure.md`）；
+  新增 `test_st_intervals_refresh.py` 覆盖展开/原子写/失败保留/TTL/迁移。
+
 - **ST/\*ST 改为 point-in-time 判定**（`app/st_intervals/st_intervals.json` +
   `scripts/generate-st-intervals.ps1` + `strategies/core/data.py` +
   `strategies/core/universe.py`）：从东方财富 `RPT_IPO_ABSTOCK` 历史简称生效序列
