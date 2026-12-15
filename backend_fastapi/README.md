@@ -56,16 +56,18 @@ GET  /api/stock/quote     → 按代码查名称与当前股价（供输入代�
 GET  /api/strategies                  → 策略清单（含 params 规格；
                                         params[].step = 数值参数滚轮步进，可选；
                                         None 时前端按范围自动选：int=1，float 大范围=1/小范围=0.01）
+GET  /api/strategies/st-intervals/status → ST 区间表状态（来源/落盘时刻/指纹，只读不联网）
+POST /api/strategies/st-intervals/refresh → 手动重拉 ST 区间表（校验通过才替换；失败保留旧表，502）
 GET  /api/strategies/universe/summary → 回测范围预览（基池/剔除后只数 + 每项剔除只数 +
                                        **可注入只数**（= 实跑参与统计的只数）+ 口径说明）
                                        判定口径与字段含义详见 strategies/ARCHITECTURE.md「股票池层」
-                                       ST/*ST 判定：**应用端区间表** `app/st_intervals/st_intervals.json`
-                                       （2431 段 / 1115 只，按 `start_date <= 基准日 < end_date`
-                                        取当天状态，point-in-time，不再用当前名单 → 无前视偏差）；
+                                       ST/*ST 判定：**区间表** `state/st_intervals.json`（数据目录，
+                                        首次联网拉取落盘、季度自动刷新；按 `start_date <= 基准日 < end_date`
+                                        取当天状态，point-in-time，不用当前名单 → 无前视偏差）；
                                        当前 `stock_meta` 名称快照**不参与判定、也不做交叉校验**（区间表为唯一口径）。
                                        ⚠️ 区间表取不到 / 区间数不足 → **HTTP 400
-                                       + 可操作提示**（重拷目录 / 重跑生成脚本 / 取消该剔除项），
-                                       不会静默降级（见 universe.ScopeDataUnavailable）
+                                       + 可操作提示**（POST /api/strategies/st-intervals/refresh 重拉 /
+                                        重启后自动重试 / 取消该剔除项），不会静默降级（见 universe.ScopeDataUnavailable）
                                        `exclude` 可选值：chinext / star / bse / st / star_st /
                                        ipo / sub_new / micro / **delist**（剔除退市）；
                                        delist 按 `delist_date ≤ 区间起点` 判定，中途退市的票

@@ -24,9 +24,10 @@
 剔除特征不是「按回测区间逐日判断」，而是**一次性把整段历史的池子筛出来**：
   · 微盘股 → **区间起点**当日市值（point-in-time，不含未来信息，也不随日期漂）；
   · 新股/次新股 → **交易所公布的真实上市日**距**区间起点**的天数（回测当时视角）；
-  · ST/*ST → **应用端生效区间表** `app/st_intervals/st_intervals.json`，按区间起点
-    当日状态判定（point-in-time，2026-12-14.c 起为**唯一口径**：当前 `stock_meta`
-    名单不参与判定、也不做交叉校验 —— 两份口径并存迟早漂移；无前视偏差）；
+  · ST/*ST → **生效区间表**（数据目录 `state/st_intervals.json`，联网拉取并落盘、
+    启动时预热 + 季度刷新），按区间起点当日状态判定（point-in-time，2026-12-15 起
+    为**唯一口径**：当前 `stock_meta` 名单不参与判定、也不做交叉校验 —— 两份口径
+    并存迟早漂移；无前视偏差）；
   · 退市 → **delist_date ≤ 判定基准日**才剔除（point-in-time，不用未来信息）；
     区间中途才退市的票保留到行情自然结束，不提前删；
   · 板块 → 代码前缀（与时间无关）。
@@ -159,7 +160,10 @@ _cache: dict = {}             # key -> (codes, base_count, at, detail)
 #   区间表是**唯一口径**：当前 `stock_meta` 名单不参与判定、也不做交叉校验
 #   （两份口径并存迟早漂移：快照滞后于摘帽日时，运行层无论放行还是 warning
 #    都是在容忍坏数据）；表缺/坏 → 中止。旧口径报告不可直接对比。
-SPEC_VERSION = "2026-12-14.c"
+# 2026-12-15：ST 区间表从应用端静态分发目录迁到数据目录 state/，改为联网拉取
+#   + 取到就落盘（启动预热 / 季度刷新 / 手动接口三条路径）；判定规则不变，
+#   但表的来源与新鲜度机制变了 → `st_interval_source` 落盘值随之改变，旧报告不可比。
+SPEC_VERSION = "2026-12-15.a"
 
 
 def spec_signature() -> str:
@@ -185,7 +189,7 @@ def spec_signature() -> str:
         "ASOF=start",
         "LISTING=exchange_listing_date",
         "DELIST=client_delist_events_v1",
-        "ST=client_st_intervals_v1",
+        "ST=local_st_intervals_v1",
     ])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
@@ -368,12 +372,13 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
         st_intervals = data.load_st_intervals(base)
         if not st_status.get("ok") or int(st_status.get("size") or 0) < ST_INTERVAL_MIN:
             raise ScopeDataUnavailable(
-                "剔除 ST/*ST 需要应用端 ST 生效区间表 "
-                "（app/st_intervals/st_intervals.json），本次取不到或区间数不足"
+                "剔除 ST/*ST 需要 ST 生效区间表 "
+                "（数据目录 state/st_intervals.json），本次取不到或区间数不足"
                 f"（{st_status.get('error') or st_status.get('size') or '未知原因'}）。已中止 —— "
                 "ST 口径只有这张表，缺表就没有可判定的依据。\n"
-                "→ 下一步：(1) 重新拷贝整个项目目录（只换 exe 不会带这张表）；"
-                "(2) 重跑 scripts/generate-st-intervals.ps1 生成新表；"
+                "→ 下一步：(1) 确认网络可用后调用 POST /api/strategies/st-intervals/refresh "
+                "重拉（成功才替换本地表，失败保留旧表）；"
+                "(2) 重启后端，启动会自动重试一次；"
                 "(3) 取消『剔除 ST / *ST』再跑（口径会变，报告会写明未剔除）。"
             )
         st_meta = {

@@ -17,6 +17,23 @@
 
 ### 新增
 
+- **ST 区间表从静态分发改为运行期联网拉取**（`strategies/core/data.py` +
+  `universe.py` + `strategies_routes.py` + `main.py`）：表从 `app/st_intervals/`
+  迁到数据目录 `state/st_intervals.json`，不再随分发单元拷贝 —— 换设备首次启动时
+  联网拉取落盘（原 app/ 表若存在会一次性迁移，老用户平滑升级）。刷新三路径：
+  ① 启动后台预热；② 超过 90 天季度自动重拉；③ 手动接口
+  `POST /api/strategies/st-intervals/refresh`（配 `GET .../status` 只读）。
+  生成逻辑从 PowerShell 脚本收敛为 `data.py` 内**一份** Python 实现（东方财富
+  `RPT_IPO_ABSTOCK` 历史简称序列 → ST 状态区间，纯字符串判定，不用大模型/人工核对）；
+  拉取校验通过才原子替换旧表，失败保留旧表并留根因、上层仍中止不静默降级。
+  判定口径不变（`start_date <= 基准日 < end_date`，point-in-time），
+  但来源与新鲜度机制变了 → `st_interval_source` 落盘值 `client.app/st_intervals`
+  → `local.state/st_intervals`，`spec_signature` 的 `ST=` 标识同步改变，
+  `SPEC_VERSION` 2026-12-14.c → **2026-12-15.a**，旧报告不可直接比。
+  同步移除 `app/st_intervals/` 与 `scripts/generate-st-intervals.ps1`，更新分发单元规则
+  （`cross-device-portability.md` §七）与目录地图（`project-structure.md`）；
+  新增 `test_st_intervals_refresh.py` 覆盖展开/原子写/失败保留/TTL/迁移。
+
 - **ST/\*ST 改为 point-in-time 判定**（`app/st_intervals/st_intervals.json` +
   `scripts/generate-st-intervals.ps1` + `strategies/core/data.py` +
   `strategies/core/universe.py`）：从东方财富 `RPT_IPO_ABSTOCK` 历史简称生效序列
@@ -174,6 +191,22 @@
 
 ### 修复
 
+- **滚轮选择器：负值排序（负值在上、负值区最上面是最小的）**。
+  - **症状**：参数取值范围含负数时（如 JWZZ 触发阈值 `-500~2000‰`），浮层里两个控件
+    指向相反方向 —— 左侧数字列把 `-499` 放在**最上**（负值整段在上），右侧竖滑条却把
+    负值整段压在**下面**（原口径「顶端=最大值」），滑块贴在最底。用户报「负值排序有问题」。
+  - **改法**：竖滑条翻成「**顶端 = 最小值**」（负值整段在上，值域最小值 `-500` 在最上端），
+    与数字列完全一致；数字列的**拖动方向同步反向**（往上拨 = 数值变小），使两个并排
+    控件的手势同结果（同一个手势不能一边变大一边变小）。
+  - **口径统一为**：空间方向「小的在上」（负值在上、正值在下、负值区最上面是最小的）；
+    鼠标滚轮两边都是「往下滚 = 数值变大」；方向键仍是**数值微调**（↑ 变大，与所有数字
+    控件一致，不跟空间走）；滑条上下箭头按钮是**空间**箭头（点上面 = 往小值走）。
+  - **代价（用户拍板接受）**：数字列不再「内容跟手」（往上拨时数字列往下走）。
+  - 数字列本身的排布规则未变（一直就是「小的在上」，与 `16c4a33` 确认过的约定一致），
+    可见列顺序恒为 `-500 → … → -1 → 0 → 1 → … → 2000`。
+  - 改动仅在 `launcher/WheelSlider.cs`（空间映射 / 位置反算 / 箭头按钮）与
+    `launcher/WheelRoller.cs`（拖动方向 + 注释口径），未新增顶层 `.cs` → `build_exe.bat`
+    清单不变，发布版 `stockpool.exe` 已重编入库。
 - **ST 区间表一致性校验不再被旧名称快照误伤**（⚠️ 已被本节顶部 2026-12-14.c 的
   「快照完全退出 ST 判定」取代，**仅作历史记录**）：000698 / 300366 于 2026-12 初摘帽，
   区间表已正确记录结束日，但本地 `stock_meta` 快照仍存旧 ST 名 → 当时的校验直接中止。

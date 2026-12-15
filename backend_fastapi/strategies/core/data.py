@@ -25,11 +25,16 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
 import json
+import os
+import re
+import shutil
 import sys
+import threading
 import time
 
 import numpy as np
 import pandas as pd
+import requests
 
 import kline_service
 import price_store
@@ -642,21 +647,234 @@ def load_delist_events(codes: list[str] | None = None) -> dict[str, dict]:
     return {c: ev[c] for c in want if c in ev}
 
 
-# ---- ST/*ST 生效区间表（应用端静态表；后端只读这一份，不另建数据库副本）----------
-# 表在 `app/st_intervals/st_intervals.json`，由 scripts/generate-st-intervals.ps1
-# 从东方财富 RPT_IPO_ABSTOCK 历史简称序列展开。end_date 为 exclusive。
+# ---- ST/*ST 生效区间表（运行期数据，落在 DATA_DIR；联网拉取 + 取到就落盘）----------
+# 表在 `<DATA_DIR>/state/st_intervals.json`：ST/*ST 判定的**唯一口径**。
+# 生成逻辑从旧的应用端 PowerShell 脚本收敛到这里（Python 单一实现）；
+#   数据源 = 东方财富 RPT_IPO_ABSTOCK 历史简称序列，end_date 为 exclusive。
+# 刷新三条路径：① 启动时后台预热；② 超过 _ST_REFRESH_TTL_DAYS（季度）自动重拉；
+#   ③ 显式手动接口。拉取成功才原子替换旧表，失败保留旧表并留根因。
 _ST_INTERVAL_INTEGRITY = "STOCKPOOL_ST_INTERVALS_V1"
-_ST_INTERVAL_PATH = (_config.PROJECT_DIR / "app" / "st_intervals"
-                     / "st_intervals.json")
+_ST_INTERVAL_PATH = _config.STATE_DIR / "st_intervals.json"
+_ST_INTERVAL_SOURCE = "local.state/st_intervals"
+_ST_REFRESH_TTL_DAYS = 90                    # 季度：数据本身按季更新，天天拉无意义
+_ST_MIN_ROWS = 1000                          # 拉不全 → 拒绝覆盖旧表（与旧脚本一致）
+_ST_MIN_INTERVALS = 1000                     # 展开太少 → 疑似解析失败，拒绝覆盖
+_ST_FETCH_URL = ("https://datacenter-web.eastmoney.com/api/data/v1/get")
+_ST_FETCH_PARAMS = {
+    "reportName": "RPT_IPO_ABSTOCK", "columns": "ALL",
+    "sortColumns": "CHANGE_DATE", "sortTypes": "1",
+    "filter": '(SECURITY_TYPE="A股")', "source": "WEB", "client": "WEB",
+    "pageNumber": 1, "pageSize": 500,
+}
 _st_interval_cache: dict = {"by_code": {}, "status": {}}
+_st_refresh_lock = threading.Lock()          # 序列化拉取，避免多线程重复写同一张表
+
+
+def _st_fingerprint(by_code: dict) -> str:
+    """区间内容的稳定指纹（与落盘 status.fingerprint 同一算法，单一来源）。"""
+    return hashlib.sha256("|".join(
+        f"{c}:{e['st_type']}:{e['start_date']}:{e['end_date']}"
+        for c in sorted(by_code) for e in sorted(
+            by_code[c], key=lambda x: x["start_date"])
+    ).encode("utf-8")).hexdigest()[:8]
+
+
+def _st_rows_to_intervals(rows: list[dict]) -> list[dict]:
+    """把东方财富历史简称序列（CHANGE_DATE / CHANGE_AFTER_FN）展开成 ST 状态区间。
+
+    与旧 PowerShell 脚本同一口径：相邻状态切换时前一段 end_date = 切换日（exclusive），
+    仍在戴帽的段 end_date 为空串。纯字符串判定，不用大模型/人工核对。
+    """
+    by_code: dict[str, list[tuple[str, str]]] = {}
+    for r in rows:
+        code = str(r.get("SECURITY_CODE") or "").strip().zfill(6)
+        raw = str(r.get("CHANGE_DATE") or "")
+        if not re.fullmatch(r"\d{6}", code) or len(raw) < 10:
+            continue
+        day = raw[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            continue
+        by_code.setdefault(code, []).append((day, str(r.get("CHANGE_AFTER_FN") or "")))
+
+    out: list[dict] = []
+    for code, seq in by_code.items():
+        cur_type, cur, prev_name = "", None, ""
+        for day, nm in sorted(seq):
+            new_type = "star_st" if "*ST" in nm else ("st" if "ST" in nm else "")
+            if new_type != cur_type:
+                if cur:
+                    cur["end_date"] = day
+                    out.append(cur)
+                    cur = None
+                if new_type:
+                    cur = {"code": code, "st_type": new_type, "name": nm,
+                           "name_before": prev_name, "start_date": day,
+                           "end_date": "", "source": "eastmoney.RPT_IPO_ABSTOCK"}
+                cur_type = new_type
+            prev_name = nm
+        if cur:
+            out.append(cur)
+    return sorted(out, key=lambda x: (x["code"], x["start_date"]))
+
+
+def refresh_st_intervals(force: bool = False, timeout: float = 20.0) -> dict:
+    """联网重拉东方财富、展开区间、校验通过后**原子替换**本地表；返回落盘状态。
+
+    - 失败不覆盖旧表：拉不全 / 展开数不足 / 写盘异常都只记 error，旧表继续可用；
+    - 成功清缓存，下次读取立即拿到新表；
+    - 供启动预热、季度调度、手动接口三处共用（单一实现）。
+    """
+    import tempfile
+    with _st_refresh_lock:
+        status = {"ok": False, "size": 0, "source": _ST_INTERVAL_SOURCE,
+                  "path": str(_ST_INTERVAL_PATH), "generated_at": "",
+                  "fingerprint": "", "error": ""}
+        try:
+            rows: list[dict] = []
+            for page in range(1, 61):                 # 最多 60 页，与旧脚本一致
+                params = dict(_ST_FETCH_PARAMS, pageNumber=page)
+                resp = requests.get(_ST_FETCH_URL, params=params, timeout=timeout)
+                resp.raise_for_status()
+                payload = resp.json()
+                result = payload.get("result") or {}
+                data = result.get("data") or []
+                if not data:
+                    break
+                rows.extend(data)
+                if page >= int(result.get("pages") or 1):
+                    break
+            if len(rows) < _ST_MIN_ROWS:
+                raise ValueError(f"历史简称记录只有 {len(rows)} 条，疑似接口失败")
+            intervals = _st_rows_to_intervals(rows)
+            if len(intervals) < _ST_MIN_INTERVALS:
+                raise ValueError(f"展开后只有 {len(intervals)} 个 ST 区间，疑似解析失败")
+            raw = {
+                "integrity": _ST_INTERVAL_INTEGRITY,
+                "schema_version": 1,
+                "generated_at": dt.date.today().isoformat(),
+                "note": ("运行期 ST/*ST 生效区间表；落在 DATA_DIR，由后端联网拉取并落盘。"
+                         "end_date 为 exclusive（区间 = [start_date, end_date)），"
+                         "空字符串表示仍在生效。"),
+                "sources": [{
+                    "id": "eastmoney.RPT_IPO_ABSTOCK",
+                    "url": _ST_FETCH_URL,
+                    "note": ("A 股历史简称生效日序列；按简称中是否含 ST / *ST 展开为状态区间。"
+                             "非交易所公告原文，ann_date / reason 不可得。"),
+                }],
+                "semantics": {
+                    "end_date": "exclusive: start_date <= d < end_date；空 = 至今仍生效",
+                    "st_type": "st / star_st（*ST 优先）",
+                },
+                "stats": {
+                    "name_rows": len(rows),
+                    "codes_with_st": len({r["code"] for r in intervals}),
+                    "intervals": len(intervals),
+                    "st_intervals": sum(1 for r in intervals if r["st_type"] == "st"),
+                    "star_st_intervals": sum(
+                        1 for r in intervals if r["st_type"] == "star_st"),
+                },
+                "intervals": intervals,
+            }
+            _ST_INTERVAL_PATH.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=str(_ST_INTERVAL_PATH.parent),
+                                       prefix=".st_intervals-", suffix=".json")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(raw, fh, ensure_ascii=False, indent=1)
+                os.replace(tmp, _ST_INTERVAL_PATH)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            _st_interval_cache["by_code"] = {}
+            _st_interval_cache["status"] = {}
+            status.update({
+                "ok": True, "size": len(intervals),
+                "generated_at": raw["generated_at"],
+                "fingerprint": _st_fingerprint(_group_st_intervals(intervals)),
+            })
+        except Exception as exc:                      # noqa: BLE001 - 失败留根因
+            status["error"] = f"{type(exc).__name__}: {exc}"
+        return status
+
+
+def _group_st_intervals(intervals: list[dict]) -> dict[str, list[dict]]:
+    """落盘后的区间列表 → {code: [...]}（指纹与读取共用同一分组口径）。"""
+    by_code: dict[str, list[dict]] = {}
+    for e in intervals:
+        by_code.setdefault(str(e["code"]), []).append(e)
+    return by_code
+
+
+def _last_generated_day() -> dt.date | None:
+    """从本地表头读 generated_at —— 只用来判是否该自动刷新，不参与 ST 判定。"""
+    try:
+        raw = json.loads(_ST_INTERVAL_PATH.read_text(encoding="utf-8-sig"))
+        return dt.date.fromisoformat(str(raw.get("generated_at") or "")[:10])
+    except Exception:                                 # noqa: BLE001 - 坏表当作需要重拉
+        return None
+
+
+def warm_st_intervals(force: bool = False) -> dict:
+    """启动预热 / 季度检查：本地表缺失或超过 TTL 才联网拉，否则直接用本地。
+
+    前向兼容：首次启动（换设备）本地无表 → 拉一次落盘；之后按季度检查。
+    """
+    day = _last_generated_day()
+    fresh = (day is not None
+             and (dt.date.today() - day).days < _ST_REFRESH_TTL_DAYS)
+    if fresh and not force:
+        return {"ok": True, "skipped": True, "reason": "本地表在季度有效期内",
+                "size": 0, "source": _ST_INTERVAL_SOURCE}
+    return refresh_st_intervals(force=force)
+
+
+def start_st_interval_scheduler(interval_hours: float = 6.0) -> None:
+    """启动后台守护线程：启动时预热一次，之后按间隔检查季度 TTL 决定是否重拉。
+
+    首次预热（换设备无表）与季度刷新都在线程内做，不阻塞 /health 与页面打开；
+    真正联网与否由 `warm_st_intervals()` 按 `generated_at` + TTL 判断（新鲜则跳过）。
+    """
+    def _loop():
+        while True:
+            try:
+                warm_st_intervals()
+            except Exception:                          # noqa: BLE001 - 调度线程不能死
+                pass
+            time.sleep(max(0.5, interval_hours) * 3600)
+
+    threading.Thread(target=_loop, name="st-interval-refresh", daemon=True).start()
+
+
+def _migrate_legacy_st_interval() -> bool:
+    """一次性迁移：旧版在 `app/st_intervals/` 分发的表 → 数据目录。
+
+    只为老用户升级平滑：这次改动后新分发单元不再带 app/ 表，新设备无此文件。
+    迁移是**复制**（旧文件留着无害、新目录才是唯一被读的那份）；失败不阻断联网拉取。
+    """
+    legacy = _config.PROJECT_DIR / "app" / "st_intervals" / "st_intervals.json"
+    if _ST_INTERVAL_PATH.is_file() or not legacy.is_file():
+        return False
+    try:
+        _ST_INTERVAL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(legacy, _ST_INTERVAL_PATH)
+        return True
+    except Exception:                              # noqa: BLE001 - 迁移失败走联网拉取
+        return False
 
 
 def _load_st_interval_json() -> None:
-    """读取并校验应用端 ST 区间表；坏表必须明确报错，不能静默当空表。"""
+    """读取并校验本地 ST 区间表；坏表明确报错，不静默当空表。
+
+    本地表缺失时先尝试从旧 app/ 路径迁移，再主动触发一次拉取（换设备首次启动）；
+    仍失败则保留 error 让上层中止 —— 绝不静默降级成「没有 ST」。
+    """
     if _st_interval_cache["status"]:
         return
+    if not _ST_INTERVAL_PATH.is_file():
+        if not _migrate_legacy_st_interval():
+            refresh_st_intervals()
     st = {
-        "ok": False, "size": 0, "source": "client.app/st_intervals",
+        "ok": False, "size": 0, "source": _ST_INTERVAL_SOURCE,
         "path": str(_ST_INTERVAL_PATH), "generated_at": "", "fingerprint": "",
         "error": "",
     }
@@ -685,11 +903,7 @@ def _load_st_interval_json() -> None:
         st.update({
             "ok": True, "size": size,
             "generated_at": str(raw.get("generated_at") or ""),
-            "fingerprint": hashlib.sha256("|".join(
-                f"{c}:{e['st_type']}:{e['start_date']}:{e['end_date']}"
-                for c in sorted(by_code) for e in sorted(
-                    by_code[c], key=lambda x: x["start_date"])
-            ).encode("utf-8")).hexdigest()[:8],
+            "fingerprint": _st_fingerprint(by_code),
         })
     except Exception as exc:                       # noqa: BLE001 - 坏表留根因
         st["error"] = f"{type(exc).__name__}: {exc}"
@@ -704,7 +918,7 @@ def st_intervals_source_status() -> dict:
 
 
 def load_st_intervals(codes: list[str] | None = None) -> dict[str, list[dict]]:
-    """{code: [interval, ...]}；codes=None 取全表。只读应用端静态 JSON。"""
+    """{code: [interval, ...]}；codes=None 取全表。只读本地 DATA_DIR 表。"""
     _load_st_interval_json()
     by_code = _st_interval_cache["by_code"]
     if codes is None:

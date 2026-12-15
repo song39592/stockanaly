@@ -8,11 +8,16 @@ namespace StockPool
     /// <summary>
     /// 竖直滑条：数字滚轮右侧的**大范围**调节手段。
     /// 滚轮一格一格拨，值域大时（如 0~5000）太慢；滑条一次能拖很远，再用滚轮微调。
-    /// 方向：**顶端 = 最大值，底端 = 最小值**（滑条是空间轴：越靠上越大）。
-    /// ⚠️ 与左侧数字滚轮的**排布方向相反**（数字列是小的在上），这是有意的：
-    /// 滑条讲的是「空间位置=数值」，数字列讲的是「从上到下递增的列表」。
-    /// 但两者的**鼠标滚轮语义一致**（往下滚 = 数值变大），否则同一个手势在
-    /// 两个并排的控件上结果相反。
+    /// 方向：**顶端 = 最小值，底端 = 最大值**（与左侧数字滚轮一致：小的在上）。
+    /// ⚠️ 2026-12-15 改：原为「顶端 = 最大值，底端 = 最小值」→ 负值整段落在**下面**，
+    ///    与数字列「负值在上、负值区最上面是最小的」正好相反：同一屏两个控件指向
+    ///    相反方向（值为 -499 时数字列把 -499 放最上、滑块却贴在最底）→ 用户报「负值排序有问题」。
+    ///    现在两边统一为「小的在上」：负值整段在上，值域最小值（-500）在最上端。
+    /// 拖动语义随之统一：**往上拖 = 数值变小**（滑块跟手），与数字列拖动同结果 ——
+    ///    两个控件并排只隔 30 像素，同一个手势不能一边变大一边变小。
+    /// 鼠标滚轮语义不变：**往下滚 = 数值变大**（滑块往下滑 = 往大值走），与数字列一致。
+    /// ⚠️ 方向键仍是**数值微调**（↑ 变大，与所有数字控件一致），不跟空间走；
+    ///    滑条上下两个箭头按钮是**空间**箭头（点上面 = 往小值走）。
     /// 拖动时按 step 吸附，保证取到的值永远是合法刻度。
     /// 自绘而不用原生 ScrollBar：原生滚动条被拉伸会画成白底怪横条，也不跟随深色主题（实测）。
     /// </summary>
@@ -80,11 +85,11 @@ namespace StockPool
         private int TrackBottom { get { return Height - ArrowH - 6; } }
         private int TrackHeight { get { return Math.Max(1, TrackBottom - TrackTop); } }
 
-        /// <summary>值 → 比例：1 = 顶端（最大），0 = 底端（最小）。</summary>
+        /// <summary>值 → 比例：1 = 顶端（**最小值**），0 = 底端（最大值）。</summary>
         private double Frac()
         {
             if (_max == _min) return 1;
-            double p = (double)(_value - _min) / (double)(_max - _min);
+            double p = (double)(_max - _value) / (double)(_max - _min);
             if (p < 0) p = 0;
             if (p > 1) p = 1;
             return p;
@@ -168,11 +173,13 @@ namespace StockPool
         private void SetFromY(int y)
         {
             int span = Math.Max(1, TrackHeight - ThumbH);
-            double f = 1 - (y - TrackTop - ThumbH / 2.0) / span;
-            if (f < 0) f = 0;
-            if (f > 1) f = 1;
+            // topFrac：1 = 顶端，0 = 底端
+            double topFrac = 1 - (y - TrackTop - ThumbH / 2.0) / span;
+            if (topFrac < 0) topFrac = 0;
+            if (topFrac > 1) topFrac = 1;
             int steps = (int)Math.Round((double)(_max - _min) / (double)_step);
-            int idx = (int)Math.Round(f * steps);
+            // 顶端 = 最小值 → 顶端对应索引 0，往下（往大值）递增
+            int idx = (int)Math.Round((1 - topFrac) * steps);
             if (idx < 0) idx = 0;
             if (idx > steps) idx = steps;
             SetValue(_min + idx * _step, true);
@@ -193,8 +200,8 @@ namespace StockPool
         {
             base.OnMouseDown(e);
             Focus();
-            if (e.Y <= ArrowH) { Nudge(1); return; }
-            if (e.Y >= Height - ArrowH) { Nudge(-1); return; }
+            if (e.Y <= ArrowH) { Nudge(-1); return; }          // 顶端 = 最小值 → 点上箭头 = 往小值走
+            if (e.Y >= Height - ArrowH) { Nudge(1); return; }   // 底端 = 最大值 → 点下箭头 = 往大值走
             int ty = ThumbTop;
             if (e.Y >= ty && e.Y <= ty + ThumbH)
             {
@@ -224,6 +231,8 @@ namespace StockPool
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+            // ⚠️ 方向键是**数值微调**（↑ 变大），不跟空间轴走（滑条顶端=最小值，
+            //    但 ↑ 仍然变大）—— 与数字列、与所有数字控件一致。
             if (e.KeyCode == Keys.Up) { Nudge(1); e.Handled = true; }
             else if (e.KeyCode == Keys.Down) { Nudge(-1); e.Handled = true; }
             else if (e.KeyCode == Keys.PageUp) { Nudge(5); e.Handled = true; }
