@@ -40,10 +40,9 @@ JWZZ = 收盘价相对「N 日资金成本线」的偏离度（‰），+95 表�
 """
 from __future__ import annotations
 
-import numpy as np
-
-from .core.base import strategy, ParamSpec, Signal
+from .core.base import strategy, ParamSpec
 from .core import data
+from .core.jwzz_full import build_full_signals
 from formulas.jwzz import DEFAULT_PERIOD, jwzz_panel
 
 
@@ -89,57 +88,6 @@ def jwzz_cross_all(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 95
     panel = jwzz_panel(bars, period=period, threshold=thr, smooth_period=smooth_n)
     if not panel.cols:
         return []
-    day_index = panel.days
-    cols = panel.cols
-    up_m = panel.up                                 # C × T，bool：当日上穿阈值事件
-    dn_m = panel.dn                                 # C × T，bool：当日下穿阈值事件
-    bar_m = panel.bar                               # C × T，bool：当日有行情（停牌 False）
-    val_m = panel.val                               # C × T，float32：当日 JWZZ 值
-    row_of = {c: i for i, c in enumerate(cols)}
 
-    signals: list[Signal] = []
-    held: set[str] = set()                          # ★ 昨日结束时的持仓集合
-
-    for t, day in enumerate(day_index):
-        # ---- 1) 卖出：持仓票里当日**下穿**的（只看事件，不看当前是否强势）----
-        to_sell = {c for c in held if dn_m[row_of[c], t]}
-
-        # ---- 2) 买入：当日**上穿** + 有行情 + 昨日未持有 ----
-        # 停在强势区但当天没上穿的票不重复发单；停牌票买不进、不占名额。
-        to_buy = [cols[i] for i in np.flatnonzero(up_m[:, t])
-                  if bar_m[i, t] and cols[i] not in held]
-        to_buy.sort(key=lambda c: -float(val_m[row_of[c], t]))
-
-        if not to_sell and not to_buy:
-            continue                                # 无穿越事件 → 不发单（ffill 维持持仓）
-
-        new_held = (held - to_sell) | set(to_buy)
-
-        # 显式发卖单（weight=0）：登记调仓日；即便当天没有买单也不会漏登记。
-        for code in sorted(to_sell):
-            signals.append(Signal(
-                code=code, time=day, weight=0.0,
-                reason="JWZZ 下穿阈值卖出",
-                meta={"value": round(float(val_m[row_of[code], t]), 3)},
-            ))
-
-        # ⚠️ 必须**整组重发**全部持仓：引擎把「调仓日未出现的 code」记为 0，
-        #    少发一条 = 静默清仓（与 jwzz_hold 同一条引擎契约）。
-        # 有事件的那天把全部持仓按 position / 持仓数重新等权（无分仓上限）。
-        if new_held:
-            w = pos / len(new_held)
-            rank_of = {c: i + 1 for i, c in enumerate(to_buy)}
-            for code in sorted(new_held):
-                is_new = code in rank_of
-                meta = {"value": round(float(val_m[row_of[code], t]), 3)}
-                if is_new:
-                    meta["rank"] = rank_of[code]
-                signals.append(Signal(
-                    code=code, time=day, weight=w,
-                    reason="JWZZ 上穿阈值买入" if is_new else "JWZZ 持有(事件日重发)",
-                    meta=meta,
-                ))
-
-        held = new_held
-
-    return signals
+    # 发单契约与诊断版共用同一份实现：上穿买、下穿卖、事件日整组等权重发。
+    return build_full_signals(panel, position=pos)

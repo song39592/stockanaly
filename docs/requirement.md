@@ -95,6 +95,9 @@
   `jwzz_cross_all`（JWZZ 上穿/下穿，全量等权；**负阈值 `threshold<0` 时为抄底/深跌修复口径，
   与正阈值追高口径 `jwzz_cross` / `jwzz_limit_pre` 不是同一参数族，结果不可直接对比；
   追高结论见 `docs/jwzz-cross.md`，抄底结论见 `docs/jwzz-dip.md`**）、
+  `jwzz_cross_all_diag`（`jwzz_cross_all` 的抄底诊断版：发单口径相同，默认
+  `cp10 / threshold=-150 / smooth10 / position1`；**仅新买入信号**的 `buy_meta`
+  写入信号日 `PEAKDEV / WIN / SCR` 与 `signal_date`，只供归因，不改目标权重）、
   `jwzz_hold`（JWZZ 买入后持有到下穿，
   槽位制：最多 N 只、单票固定仓位、每日按 JWZZ 排名买前 k 只、槽位满则当天买不进）、
   `jwzz_htop`（JWZZ 强势区买入 / 下穿或破 HTOP 清仓：买入按 JWZZ 排名取前 N、

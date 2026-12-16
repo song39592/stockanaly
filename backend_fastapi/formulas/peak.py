@@ -248,6 +248,22 @@ def top_price_peak_indices(pct: np.ndarray, min_pct: float = 0.0,
     return out
 
 
+def peak_price_series(rows: np.ndarray, centers: np.ndarray) -> np.ndarray:
+    """逐帧返回「占比最高的分箱」中心价（PEAKPX / PEAKDEV 的峰位价口径）。
+
+    这是「最胖的山」，不是 `top_price_peak_price_series()` 的「位置最高的山」。
+    整帧无有效筹码时返回 NaN，与旧 `indicators/chip_peak_price_core` 逐位一致。
+    """
+    rows = np.asarray(rows, dtype=float)
+    centers = np.asarray(centers, dtype=float)
+    out = np.full(len(rows), np.nan, dtype=float)
+    for i, row in enumerate(rows):
+        if np.all(np.isnan(row)):
+            continue
+        out[i] = float(centers[int(np.argmax(row))])
+    return out
+
+
 def top_price_peak_price_series(pct: np.ndarray, centers: np.ndarray,
                                  min_pct: float = 0.0,
                                  min_ratio: float = 0.1) -> np.ndarray:
