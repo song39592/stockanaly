@@ -523,6 +523,9 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
             "sell_exit_mode": sell_exit_mode,
             "sell_exit_sides": stats.resolve_sell_exit_sides(
                 take_profit_enabled, stop_loss_enabled),
+            # 强平成交价来源：trigger = 按触发价（阈值价）；sell_mode = 按 sell_mode
+            "sell_exit_fill_price_source": stats.sell_exit_fill_source(
+                sell_exit_mode),
             "take_profit_enabled": bool(take_profit_enabled),
             "stop_loss_enabled": bool(stop_loss_enabled),
             "take_profit_pct": float(take_profit_pct),

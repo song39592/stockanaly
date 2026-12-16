@@ -259,8 +259,9 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                        = 与旧回测逐位一致）：
                                        off        不启用；
                                        on         执行日 high/low 触及阈值 → 当日按
-                                                  sell_mode 强平；
-                                       t0_next    执行日触发 → 下一执行日强平；
+                                                  **触发价**（阈值价）强平；
+                                       t0_next    执行日触发 → 下一执行日强平（成交价
+                                                  按**那一日**的 sell_mode）；
                                        t0_ignore  执行日触发 → 只统计、不改仓位。
                                        请求体 `take_profit_enabled` /
                                        `stop_loss_enabled` 是**独立启用开关**（默认
@@ -277,9 +278,14 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                        成交与净值完全相同，报告里 `cooldown_implemented=false`）。
                                        ⚠️ 触发用**执行日未复权 high/low** 对比当前持仓
                                        成本均价（成本随卖出按比例扣减、现金分红扣减、
-                                       送转股不改总额）；日线分不出盘中触及时刻，
-                                       「触及即按 sell_mode 成交」是**已知近似**，
-                                       必须用 flags 显式声明。
+                                       送转股不改总额）；日线分不出盘中触及时刻。
+                                       **成交价**：on 档按**触发价**（止盈 = 成本×(1+阈值)、
+                                       止损 = 成本×(1−阈值)，触发瞬间能成交的那个价，
+                                       必然落在当日 [low, high] 内）→ 不再按 sell_mode
+                                       的开盘/收盘价成交；t0_next 的成交发生在**下一执行日**，
+                                       那一刻的价格只能按当日 sell_mode 取（触发价只留痕）。
+                                       「按阈值价足额成交」仍是**已知近似**（不模拟跳空
+                                       与滑点不足），必须用 flags 显式声明。
                                        ⚠️ 同日双触按**止损优先**（日线无先后），
                                        有持仓但 high/low 缺失 → 计为「判不出来」，
                                        不当没触发。命中只把该票 target 置 0 → 走既有
@@ -288,15 +294,19 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                        不冻结、不抑制买回。
                                        `sell_exit.hits` 给止盈/止损命中、实际卖出、
                                        一字跌停卖不出、t0_ignore 仅统计、`undecidable_points`
-                                       判不出来次数；`sell_exit.sides` / `active` 与
-                                       `metrics.sell_exit_sides` 自证本侧是否启用。
+                                       判不出来次数；`sell_exit.sides` / `active` /
+                                       `fill_price_source`（trigger / sell_mode / none）与
+                                       `metrics.sell_exit_sides` /
+                                       `metrics.sell_exit_fill_price_source` 自证口径。
                                        ⚠️ off 档保持 `metrics.schema_version` 5-8；
-                                       默认组合 on/t0_next/t0_ignore 为 **9/10/11**
-                                       （其余成交价组合 12-20，见 EXECUTION_PROFILES）；
-                                       单侧启用/两侧都关另有独立编号，不复用。
+                                       默认组合 t0_next/t0_ignore 为 **10/11**
+                                       （其余成交价组合 13/14/16/17/19/20，见
+                                       EXECUTION_PROFILES）；**on 档换成 57-60**
+                                       （触发价成交口径 → 旧的 9/12/15/18 作废不复用），
+                                       单侧启用/两侧都关另有独立编号。
                                        不可与 off / 旧报告直接对比。**旧报告（SCHEMA /6
                                        且无 sell_exit_mode 字段）等价于 off，仍可比**；
-                                       报告 SCHEMA 从 /6 升到 /8 仅因字段集合增加。
+                                       报告 SCHEMA 从 /6 升到 /9 仅因字段集合增加。
 POST /api/strategies/recommend          → 启动「单日策略」异步任务（目标执行日 → 信号日
                                         由后端反推；date-context 给默认执行日 / 数据状态）
 GET  /api/strategies/recommend/result   → 三档 buy/sell/hold + 两张完整持仓表：

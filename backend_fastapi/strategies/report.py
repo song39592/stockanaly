@@ -61,7 +61,7 @@ import logutil
 
 logger = logutil.logger
 
-SCHEMA = "backtest-report/8"        # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日；6：显式资金+股数口径（per_stock/trades 字段语义与数值口径全变）；7：卖出止盈止损四档/双阈值/cooldown 占位/命中统计；8：止盈/止损独立启用开关与启用侧标记
+SCHEMA = "backtest-report/9"        # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日；6：显式资金+股数口径（per_stock/trades 字段语义与数值口径全变）；7：卖出止盈止损四档/双阈值/cooldown 占位/命中统计；8：止盈/止损独立启用开关与启用侧标记；9：强平成交价来源（触发价 vs sell_mode）
 # ⚠️ 报告 schema 与 `metrics.schema_version` 是**两条独立的轴**，别混：
 #   · `metrics.schema_version` = **绩效数字的计算口径**（equity_model / 成交价模型）。
 #     改了它 → 净值/夏普/回撤的数值变 → 旧报告的绩效数字不可与新报告对比，必须 bump。
@@ -74,14 +74,18 @@ SCHEMA = "backtest-report/8"        # 2：组合权重口径 + 成本分层 + �
 #     成交价为开盘价）→ 跨版本读这些字段不能沿用旧解释。
 #   → 旧报告（v3/v4 权重口径）与新报告**不可直接对比**。
 #
-# ⚠️ /6 → /7 → /8 **只动字段集合与标记，不动 off 档净值**：
+# ⚠️ /6 → /7 → /8 → /9 **只动字段集合与标记，不动 off 档净值**：
 #   · /7 新增 scope.sell_exit_mode / take_profit_pct / stop_loss_pct /
 #     stopped_out_cooldown 与 sell_exit 命中统计块；
 #   · /8 新增 scope.sell_exit_sides / take_profit_enabled / stop_loss_enabled
 #     与 sell_exit 的同名标记 + active；关闭侧阈值即使非法也不参与校验；
+#   · /9 新增 scope.sell_exit_fill_price_source 与 sell_exit.fill_price_source
+#     （trigger = 强平按**触发价**成交；sell_mode = 按 sell_mode 成交）；
+#     ⚠️ on 档的**成交价口径变了**（不再按 sell_mode 的开盘/收盘价）→ 它的
+#     `metrics.schema_version` 已换新编号（57-60），旧 on 档报告不可直接对比；
 #   · `metrics.schema_version` 的 off 档仍是 5-8 → **旧报告（SCHEMA /6 且没有
 #     sell_exit_mode 字段）等价于 off**，可与新 off 档报告逐位对比；
-#   · 非 off 档按「档位 × 启用侧」登记独立版本（默认双开 9/10/11 起），
+#   · 非 off 档按「档位 × 启用侧」登记独立版本（默认双开 10/11 起），
 #     两侧都关也不强平但仍独立标版本 → 不可与 off / 旧报告直接对比。
 INDEX_NAME = "index.json"
 MAX_PER_STOCK = 500          # 逐票汇总：降序头部 N + 尾部 N 各取 N 条（**双向**）
@@ -202,6 +206,10 @@ def _summarize(report: dict) -> dict:
         "sell_exit_mode": _sell_mode,
         "sell_exit_sides": scope.get("sell_exit_sides")
                            or ("none" if _sell_mode == "off" else "both"),
+        # 强平成交价来源：旧报告没有该字段 → 按当时口径解释
+        # （off=无强平；非 off 的 on 档旧版是 sell_mode，其余也是 sell_mode）。
+        "sell_exit_fill_price_source": scope.get("sell_exit_fill_price_source")
+                                       or ("none" if _sell_mode == "off" else "sell_mode"),
         "take_profit_enabled": _tp_on,
         "stop_loss_enabled": _sl_on,
         "take_profit_pct": _num(scope.get("take_profit_pct")),

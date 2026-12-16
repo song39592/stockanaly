@@ -192,10 +192,32 @@ _SIDE_MODEL_SUFFIX = {
 
 
 def _exit_model(base: str, mode: str, side: str = "both") -> str:
-    """非 off 档的执行模型名：基础价模型 + 档位 + 启用侧后缀。"""
+    """非 off 档的执行模型名：基础价模型 + 档位 + 启用侧后缀。
+
+    ⚠️ on 档额外带 `_trigger_px`：强平成交价 = **触发价**（阈值价），
+    不再是 sell_mode 的开盘/收盘价 → 模型名必须能区分这两种口径。
+    """
     if mode == SELL_EXIT_OFF:
         return base
-    return f"{base}_sell_exit_{mode}{_SIDE_MODEL_SUFFIX[side]}"
+    name = f"{base}_sell_exit_{mode}{_SIDE_MODEL_SUFFIX[side]}"
+    if mode == SELL_EXIT_ON:
+        name += "_trigger_px"
+    return name
+
+
+def sell_exit_fill_source(sell_exit_mode: str) -> str:
+    """止盈止损强平的**成交价来源**（唯一实现，供报告 / 编排层共用）。
+
+    · `none`     = off 档，没有强制卖出；
+    · `trigger`  = on 档：按**触发价**（阈值价）成交 —— 触发当日即以阈值价卖出；
+    · `sell_mode` = t0_next / t0_ignore：成交发生在**下一个执行日**，
+      那一刻的价格只能按当日 sell_mode 取（拿前一天的触发价去成交不成立）。
+    """
+    if sell_exit_mode == SELL_EXIT_OFF:
+        return "none"
+    if sell_exit_mode == SELL_EXIT_ON:
+        return "trigger"
+    return "sell_mode"
 
 
 def resolve_sell_exit_sides(take_profit_enabled: bool,
@@ -230,17 +252,22 @@ _BASE_EXECUTION = {
 }
 #: 两侧都启用时的非 off 档 → (schema_version, equity_model)。
 #: 用户确认的 9/10/11 是**默认买/卖组合 + 两侧都启用**；其余组合顺延。
+#: ⚠️ 2026-12-15：**on 档（触发当日卖）换到新编号 57-60** —— 强平成交价从
+#:    「sell_mode 的开盘/收盘价」改成「**触发价**（阈值价）」→ 净值口径变了，
+#:    旧的 9/12/15/18（含其侧开关变体）**作废且不复用**。
+#:    t0_next（10/13/16/19）与 t0_ignore（11/14/17/20）的成交价口径**没变**
+#:    （t0_next 在下一执行日按当日 sell_mode 成交）→ 编号保持不变，旧报告仍可比。
 _BOTH_EXECUTION = {
-    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_ON): (9, _MODEL_OPEN_OPEN),
+    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_ON): (57, _MODEL_OPEN_OPEN),
     (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_NEXT): (10, _MODEL_OPEN_OPEN),
     (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_IGNORE): (11, _MODEL_OPEN_OPEN),
-    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_ON): (12, _MODEL_OPEN_CLOSE),
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_ON): (58, _MODEL_OPEN_CLOSE),
     (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_NEXT): (13, _MODEL_OPEN_CLOSE),
     (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_IGNORE): (14, _MODEL_OPEN_CLOSE),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_ON): (15, _MODEL_TRIGGER_OPEN),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_ON): (59, _MODEL_TRIGGER_OPEN),
     (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_NEXT): (16, _MODEL_TRIGGER_OPEN),
     (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_IGNORE): (17, _MODEL_TRIGGER_OPEN),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_ON): (18, _MODEL_TRIGGER_CLOSE),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_ON): (60, _MODEL_TRIGGER_CLOSE),
     (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_NEXT): (19, _MODEL_TRIGGER_CLOSE),
     (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_IGNORE): (20, _MODEL_TRIGGER_CLOSE),
 }
@@ -1007,6 +1034,9 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     n_exit_undecidable = 0    # 持仓但 high/low 缺失 → 判不出来，不当没触发
     pending_exit: dict[int, int] = {}        # 列下标 → t0_next 触发日下标
     pending_exit_reason: dict[int, str] = {}  # 列下标 → 触发原因
+    #: 列下标 → 触发价（阈值价）。t0_next 触发时记下，动作日再取出来做**留痕**
+    #: （成交价按动作日的 sell_mode，不用前一天的价去成交）。
+    pending_exit_px: dict[int, float] = {}
     exit_reasons: dict[tuple[str, str], tuple[str, dict]] = {}  # 逐笔卖出理由覆盖
     # 两侧开关都关（或 off 档）→ 不判触发、不产生 pending；仍保留档位标记供报告自证
     exit_active = (sell_exit_mode != SELL_EXIT_OFF
@@ -1043,6 +1073,8 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         #    除权已在 1) 处理 → 成本基准与当日 raw 价同量纲。
         force_exit_today = np.zeros(C, dtype=bool)
         exit_reason_today: dict[int, str] = {}
+        # 列下标 → **触发价**（阈值价）：今天动作的强平成交价（on 档直接当成交价用）
+        exit_trigger_px: dict[int, float] = {}
         if exit_active:
             # t0_next：上一执行日触发的，今天动作；停牌日不动作但保留到能交易为止
             for _j in list(pending_exit):
@@ -1052,11 +1084,17 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                 if int(ledger.shares[_j]) <= 0:
                     pending_exit.pop(_j, None)
                     pending_exit_reason.pop(_j, None)
+                    pending_exit_px.pop(_j, None)
                     continue
                 if not bool(px_bar[t, _j]):
                     continue
                 pending_exit.pop(_j, None)
                 _reason = pending_exit_reason.pop(_j, "止盈止损触发")
+                # 触发价只作**留痕**：t0_next 的成交发生在今天（下一执行日），
+                # 成交价按今天的 sell_mode —— 不能拿前一天的触发价去成交。
+                _tp = pending_exit_px.pop(_j, 0.0)
+                if _tp > 0:
+                    exit_trigger_px[_j] = _tp
                 force_exit_today[_j] = True
                 exit_reason_today[_j] = _reason
                 n_exit_deferred += 1
@@ -1084,12 +1122,20 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                 n_exit_sl_hits += int(_hit_sl)
                 # 日线分不出同日先后 → 双触保守按止损优先（文档显式声明）
                 _reason = "止损触发" if _hit_sl else "止盈触发"
+                # **触发价 = 阈值价**：止盈 = 成本×(1+止盈)、止损 = 成本×(1−止损)。
+                # 触发的瞬间能成交的就是这个价（限价止盈单 / 止损市价单的成交价），
+                # 且它必然落在当日 [low, high] 区间内 → 不是臆造的价格。
+                # on 档当天就按这个价卖；t0_next 只留痕（成交在下一执行日）。
+                _trigger_px = (_cost * (1.0 - stop_loss_pct) if _hit_sl
+                               else _cost * (1.0 + take_profit_pct))
                 if sell_exit_mode == SELL_EXIT_ON:
                     force_exit_today[_j] = True
                     exit_reason_today[_j] = _reason
+                    exit_trigger_px[_j] = _trigger_px
                 elif sell_exit_mode == SELL_EXIT_NEXT:
                     pending_exit[_j] = t
                     pending_exit_reason[_j] = _reason
+                    pending_exit_px[_j] = _trigger_px
                 else:  # t0_ignore：只留痕，不改仓位
                     n_exit_ignored += 1
 
@@ -1169,6 +1215,15 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                 j = int(j)
                 sh = int(sell_sh[j])
                 px = float(sell_px[j])
+                _px_source = "sell_mode"
+                if sell_exit_mode == SELL_EXIT_ON and force_apply[j]:
+                    # on 档强平：**按触发价成交**（阈值价）→ 不再跟 sell_mode 的
+                    # 开盘/收盘价。触发的瞬间能成交的就是这个价，且必然落在当日
+                    # [low, high] 内（触发条件本身保证了这一点）。
+                    _tp = exit_trigger_px.get(j, 0.0)
+                    if _tp > 0:
+                        px = _tp
+                        _px_source = "trigger"
                 if sh <= 0 or px <= 0:
                     continue
                 amt = sh * px
@@ -1179,9 +1234,12 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                 if sell_exit_mode != SELL_EXIT_OFF and force_apply[j]:
                     n_exit_acted += 1
                     _sig_day = common[_t - 1] if _t > 0 else common[_t]
+                    _tpx = exit_trigger_px.get(j, 0.0)
                     exit_reasons[(codes[j], _sig_day)] = (
                         exit_reason_today.get(j, "止盈止损触发"),
-                        {"sell_exit_mode": sell_exit_mode})
+                        {"sell_exit_mode": sell_exit_mode,
+                         "sell_price_source": _px_source,
+                         "trigger_price": round(_tpx, 4) if _tpx > 0 else None})
                 gross += amt
                 cost_total += cost
                 pro = amt * commission
@@ -1402,12 +1460,25 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                 "净值与 off 档一致；仍按独立口径标记 schema_version，"
                 "用于区分「勾了档位但两侧都关」与「直接关闭」.")
         else:
-            flags.append(
-                "sell_exit_timing: 止盈止损用**执行日未复权 high/low** 判触发，"
-                f"成交价仍按 sell_mode={sell_mode}。"
-                "⚠️ 日线分不出盘中触及时刻：同日触及后按开盘/收盘价成交是**已知近似**，"
-                "不要当成触发价精确成交；命中只把该票目标清 0，卖出所得当日仍按原再平衡"
-                "投给其他票（不冻结、不抑制买回）。")
+            if sell_exit_mode == SELL_EXIT_ON:
+                flags.append(
+                    "sell_exit_timing: 止盈止损用**执行日未复权 high/low** 判触发，"
+                    "**成交价 = 触发价**（止盈=成本×(1+阈值)、止损=成本×(1−阈值)）"
+                    "→ 触及即按阈值价成交，**不再按 sell_mode 的开盘/收盘价**"
+                    f"（sell_mode={sell_mode} 只作用于策略自己卖出的那部分）。"
+                    "⚠️ 仍是近似：日线分不出盘中先后，假设按阈值价足额成交"
+                    "（不模拟跳空与滑点不足）；同日双触按止损优先。"
+                    "命中只把该票目标清 0，卖出所得当日仍按原再平衡"
+                    "投给其他票（不冻结、不抑制买回）。")
+            elif sell_exit_mode == SELL_EXIT_NEXT:
+                flags.append(
+                    "sell_exit_timing: 止盈止损用**执行日未复权 high/low** 判触发，"
+                    f"成交价按 sell_mode={sell_mode} —— 强平发生在**下一执行日**，"
+                    "那一刻的价格只能按当日口径取（触发价只作留痕，不拿前一天的价成交）。"
+                    "⚠️ 日线分不出盘中先后 → 已知近似。"
+                    "命中只把该票目标清 0，卖出所得当日仍按原再平衡"
+                    "投给其他票（不冻结、不抑制买回）。")
+            # t0_ignore：不产生强平成交（下面的 sell_exit_ignored 已声明）
         if sell_exit_mode == SELL_EXIT_IGNORE:
             flags.append(
                 "sell_exit_ignored: t0_ignore 档**只统计触发、不改仓位**，"
@@ -1614,6 +1685,7 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         "sell_exit_mode": sell_exit_mode,
         "sell_exit_sides": resolve_sell_exit_sides(take_profit_enabled,
                                                    stop_loss_enabled),
+        "sell_exit_fill_price_source": sell_exit_fill_source(sell_exit_mode),
         "take_profit_enabled": bool(take_profit_enabled),
         "stop_loss_enabled": bool(stop_loss_enabled),
         "take_profit_pct": float(take_profit_pct),
@@ -1764,6 +1836,10 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             "mode": sell_exit_mode,
             "sides": resolve_sell_exit_sides(take_profit_enabled,
                                              stop_loss_enabled),
+            # 强平成交价来源：trigger = 按触发价（阈值价）；sell_mode = 按当日
+            # sell_mode（t0_next 的成交在下一执行日）；none = off 档无强平。
+            "fill_price_source": sell_exit_fill_source(sell_exit_mode),
+            "trigger_price_rule": "cost*(1+take_profit_pct) / cost*(1-stop_loss_pct)",
             "take_profit_enabled": bool(take_profit_enabled),
             "stop_loss_enabled": bool(stop_loss_enabled),
             "active": bool(exit_active),

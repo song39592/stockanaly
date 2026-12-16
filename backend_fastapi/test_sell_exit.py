@@ -91,16 +91,36 @@ class TestSellExit(unittest.TestCase):
 
     # ---------------------------------------------------------------- on
     def test_on_forces_exit_on_trigger_day(self):
-        """执行日盘中触发 → 当日按 sell_mode 卖出（这里 open=10.2）。"""
+        """执行日盘中触发 → 当日卖出，**成交价 = 触发价**（成本 10 × 1.1 = 11.0）。
+
+        ⚠️ 不再按 sell_mode 的开盘价（10.2）/ 收盘价成交 —— 触及即按阈值价成交。
+        """
         out = self._run(stats.SELL_EXIT_ON)
         self.assertIn("2024-01-04", self._sell_dates(out))
         forced = [t for t in out["trades"]
                   if str(t.get("sell_date")) == "2024-01-04"]
         self.assertTrue(forced)
-        self.assertAlmostEqual(float(forced[0]["sell_price"]), 10.2, places=6)
+        self.assertAlmostEqual(float(forced[0]["sell_price"]), 11.0, places=6)
         self.assertEqual(forced[0]["sell_reason"], "止盈触发")
         self.assertEqual(out["sell_exit"]["hits"]["take_profit"], 1)
         self.assertEqual(out["sell_exit"]["hits"]["sold"], 1)
+        # 成交价来源必须自证
+        self.assertEqual(out["sell_exit"]["fill_price_source"], "trigger")
+        self.assertEqual(out["metrics"]["sell_exit_fill_price_source"], "trigger")
+        meta = forced[0].get("sell_meta") or {}
+        self.assertEqual(meta.get("sell_price_source"), "trigger")
+        self.assertAlmostEqual(float(meta.get("trigger_price")), 11.0, places=4)
+
+    def test_on_fills_at_stop_loss_trigger_price(self):
+        """止损触发 → 成交价 = 成本×(1−阈值) = 9.0（不是当日开盘 10.2）。"""
+        lows = list(_LOWS)
+        lows[3] = 8.9      # ≤ 10×(1−10%) → 止损触发
+        out = self._run(stats.SELL_EXIT_ON, lows=lows)
+        forced = [t for t in out["trades"]
+                  if str(t.get("sell_date")) == "2024-01-04"]
+        self.assertTrue(forced)
+        self.assertAlmostEqual(float(forced[0]["sell_price"]), 9.0, places=6)
+        self.assertEqual(forced[0]["sell_reason"], "止损触发")
 
     def test_on_sell_reason_is_not_absence_fallback(self):
         """强制退出必须写明确理由，不能落回「不在目标组合里」的兜底文案。"""
@@ -112,7 +132,11 @@ class TestSellExit(unittest.TestCase):
 
     # ------------------------------------------------------------ t0_next
     def test_t0_next_forces_exit_on_next_execution_day(self):
-        """触发日 01-04 → 强平日 01-05，卖价取 01-05 开盘 10.4。"""
+        """触发日 01-04 → 强平日 01-05，卖价取 01-05 开盘 10.4。
+
+        ⚠️ t0_next 的成交发生在**下一执行日** → 成交价按当日 sell_mode，
+        不用前一天的触发价去成交（那是拿昨天的价卖今天的货）。
+        """
         out = self._run(stats.SELL_EXIT_NEXT)
         self.assertIn("2024-01-05", self._sell_dates(out))
         forced = [t for t in out["trades"]
@@ -121,6 +145,11 @@ class TestSellExit(unittest.TestCase):
         self.assertAlmostEqual(float(forced[0]["sell_price"]), 10.4, places=6)
         self.assertEqual(out["sell_exit"]["hits"]["acted_next_day"], 1)
         self.assertEqual(out["sell_exit"]["hits"]["sold"], 1)
+        self.assertEqual(out["sell_exit"]["fill_price_source"], "sell_mode")
+        meta = forced[0].get("sell_meta") or {}
+        self.assertEqual(meta.get("sell_price_source"), "sell_mode")
+        # 触发价仍留痕（= 触发日 01-04 的阈值价 11.0）
+        self.assertAlmostEqual(float(meta.get("trigger_price")), 11.0, places=4)
 
     # ---------------------------------------------------------- t0_ignore
     def test_t0_ignore_only_counts_hits(self):
@@ -147,6 +176,10 @@ class TestSellExit(unittest.TestCase):
         reasons = [t.get("sell_reason") for t in out["trades"]
                    if str(t.get("sell_date")) == "2024-01-04"]
         self.assertEqual(reasons, ["止损触发"])
+        # 双触按止损优先 → 成交价也取**止损**的阈值价 9.0（不是止盈的 11.0）
+        forced = [t for t in out["trades"]
+                  if str(t.get("sell_date")) == "2024-01-04"]
+        self.assertAlmostEqual(float(forced[0]["sell_price"]), 9.0, places=6)
         self.assertEqual(out["sell_exit"]["hits"]["take_profit"], 1)
         self.assertEqual(out["sell_exit"]["hits"]["stop_loss"], 1)
 
@@ -243,20 +276,35 @@ class TestSellExitProfileRegistry(unittest.TestCase):
             self.assertEqual(
                 stats.execution_profile(*key, stats.SELL_EXIT_OFF)[0], version)
 
-    def test_default_combo_versions_are_9_10_11(self):
+    def test_default_combo_versions_are_57_10_11(self):
+        """on 档换新编号（触发价口径）；t0_next / t0_ignore 成交价口径没变 → 编号不动。"""
         pair = (stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN)
-        self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON)[0], 9)
+        self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON)[0], 57)
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_NEXT)[0], 10)
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_IGNORE)[0], 11)
+
+    def test_retired_on_versions_are_not_reused(self):
+        """旧 on 档编号（4 个买/卖组合 × (本身 + 3 个侧开关变体)）作废 → 不得复用。
+
+        作废的是 **on 档这一族**（成交价口径变了）；t0_next / t0_ignore 的编号不动。
+        """
+        versions = {v[0] for v in stats.EXECUTION_PROFILES.values()}
+        retired = {9, 12, 15, 18,                      # 两侧都开的 on 档
+                   21, 24, 27, 30, 33, 36, 39, 42, 45, 48, 51, 54}  # 侧开关变体
+        for old in sorted(retired):
+            self.assertNotIn(old, versions, f"旧编号 {old} 不得复用")
+        # 仍应保留：off 5-8 与 t0_next / t0_ignore 的编号
+        for keep in (5, 6, 7, 8, 10, 11, 13, 14, 16, 17, 19, 20):
+            self.assertIn(keep, versions)
 
     def test_side_switches_have_own_default_versions(self):
         pair = (stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN)
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON,
-                                                 True, False)[0], 21)
+                                                 True, False)[0], 69)
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON,
-                                                 False, True)[0], 24)
+                                                 False, True)[0], 72)
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON,
-                                                 False, False)[0], 27)
+                                                 False, False)[0], 75)
         # off 档忽略侧开关，仍是旧版本
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_OFF,
                                                  False, False)[0], 5)
@@ -349,8 +397,9 @@ class TestSellExitReport(unittest.TestCase):
             "sell_exit_mode": "on", "sell_exit_sides": "take_profit",
             "take_profit_enabled": True, "stop_loss_enabled": False,
             "take_profit_pct": 0.10, "stop_loss_pct": 0.10,
+            "sell_exit_fill_price_source": "trigger",
             "stopped_out_cooldown": True}))
-        self.assertEqual(out["schema"], "backtest-report/8")
+        self.assertEqual(out["schema"], "backtest-report/9")
         self.assertEqual(out["sell_exit"]["hits"]["sold"], 1)
         self.assertTrue(out["scope"]["take_profit_enabled"])
         self.assertFalse(out["scope"]["stop_loss_enabled"])
@@ -359,6 +408,7 @@ class TestSellExitReport(unittest.TestCase):
         self.assertEqual(idx["sell_exit_sides"], "take_profit")
         self.assertTrue(idx["take_profit_enabled"])
         self.assertFalse(idx["stop_loss_enabled"])
+        self.assertEqual(idx["sell_exit_fill_price_source"], "trigger")
         self.assertEqual(idx["sell_exit_sold"], 1)
         self.assertTrue(idx["stopped_out_cooldown"])
 
@@ -377,6 +427,8 @@ class TestSellExitReport(unittest.TestCase):
         self.assertEqual(idx["sell_exit_sides"], "both")
         self.assertTrue(idx["take_profit_enabled"])
         self.assertTrue(idx["stop_loss_enabled"])
+        # 旧 on 档报告的强平成交价是 sell_mode（当时的口径）→ 缺字段按 sell_mode 解释
+        self.assertEqual(idx["sell_exit_fill_price_source"], "sell_mode")
 
 
 if __name__ == "__main__":
