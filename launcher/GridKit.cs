@@ -149,6 +149,10 @@ namespace StockPool
                 _ordinalCol = -1;
                 _jumpCols.Clear();
                 _origHeader.Clear();
+                // 列结构可能按需变化（如成交表诊断列）→ 旧排序索引/列名失效，必须重置。
+                _sortCol = -1;
+                _sortByName = null;
+                _sortAsc = true;
                 for (int i = 0; i < cols.Count; i++)
                 {
                     GridColumn c = cols[i];

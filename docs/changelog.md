@@ -17,6 +17,14 @@
 
 ### 新增
 
+- **成交明细表按报告字段自适应列数**：仅当逐笔带 `buy_meta.PEAKDEV/WIN/SCR`
+  时显示三列诊断因子，普通报告保持原 10 列；切换列结构时重置排序，盈亏着色
+  改按列名定位，避免列数变化导致串列。
+- **新增 `jwzz_cross_all_diag` 策略**：沿用 `jwzz_cross_all` 全量上穿买入 / 下穿卖出口径，
+  默认取抄底稳健参数 `cp10 / threshold=-150 / smooth10 / position1`。新买入信号的
+  `buy_meta` 增加信号日 `signal_date / PEAKDEV / WIN / SCR`，按截止日重算筹码指标、
+  只做归因不改仓位。全量发单逻辑抽到 `strategies/core/jwzz_full.py`，两个策略共用；
+  峰位价纯计算移到 `formulas/peak.py`，指标层保留兼容转发。
 - **ST 区间表从静态分发改为运行期联网拉取**（`strategies/core/data.py` +
   `universe.py` + `strategies_routes.py` + `main.py`）：表从 `app/st_intervals/`
   迁到数据目录 `state/st_intervals.json`，不再随分发单元拷贝 —— 换设备首次启动时

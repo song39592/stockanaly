@@ -3314,9 +3314,9 @@ private void StRefreshCurStrategy()
         private const int ST_BUILD_FAIL_ROWS_MAX = 2000;  // 「买不进」行的渲染上限（与后端 MAX_BUILD_FAILURES 同值）
 
         /// <summary>成交明细表的列（回测结果页 / 近期策略成果页共用一份）。</summary>
-        private static List<GridColumn> StTradesColumns()
+        private static List<GridColumn> StTradesColumns(bool withDiag = false)
         {
-            return new List<GridColumn> {
+            var cols = new List<GridColumn> {
                 new GridColumn("代码", "code") { IsCode = true, Jump = true },
                 NameColumn(),          // 名称列带 Jump：点名称同样可跳个股详情
                 new GridColumn("买入日期", "buy_date"),
@@ -3326,8 +3326,30 @@ private void StRefreshCurStrategy()
                 new GridColumn("收益", "ret", true),
                 new GridColumn("盈亏", "pnl", true),
                 new GridColumn("持有天数", "holding_days", true),
-                new GridColumn("备注", "note"),      // 买不进的建仓：「买不进」/「涨停开盘撤单」
             };
+            // 诊断列按需出现：只有报告里真的带 buy_meta 因子时才占表格宽度。
+            if (withDiag)
+            {
+                cols.Add(new GridColumn("PEAKDEV", "peakdev", true));
+                cols.Add(new GridColumn("WIN", "win", true));
+                cols.Add(new GridColumn("SCR", "scr", true));
+            }
+            cols.Add(new GridColumn("备注", "note"));  // 买不进的建仓：「买不进」/「涨停开盘撤单」
+            return cols;
+        }
+
+        /// <summary>成交行里是否有信号诊断 meta（决定是否显示 PEAKDEV/WIN/SCR 三列）。</summary>
+        private static bool StTradesHasDiag(List<Dictionary<string, object>> rows)
+        {
+            if (rows == null) return false;
+            foreach (var d in rows)
+            {
+                var meta = J.Map(J.Get(d, "buy_meta"));
+                if (meta == null) continue;
+                if (J.Get(meta, "PEAKDEV") != null || J.Get(meta, "WIN") != null
+                    || J.Get(meta, "SCR") != null) return true;
+            }
+            return false;
         }
 
         /// <summary>表头上方的口径说明（含总笔数与截断标注 —— 截断必须说清）。</summary>
@@ -3358,6 +3380,9 @@ private void StRefreshCurStrategy()
                                       Dictionary<string, string> tradeNotes = null)
         {
             if (grid == null) return;
+            // 列数按本批数据自适应：诊断版报告显示 13 列，普通报告只显示 10 列。
+            bool withDiag = StTradesHasDiag(rows);
+            grid.SetColumns(StTradesColumns(withDiag));
             grid.Rows.Clear();
 
             // 按买入日期倒序（新的在前）+ 只留最近 ST_TRADES_MAX 笔。
@@ -3412,6 +3437,11 @@ private void StRefreshCurStrategy()
                 string retTxt = (retObj != null) ? J.Pct100Plain(J.Num(retObj)) : "—";
                 string pnlTxt = (pnlObj != null) ? J.Num(pnlObj).ToString("F0") : "—";
                 string daysTxt = (daysObj != null) ? J.Int(daysObj).ToString() : "—";
+                // 诊断值放在 buy_meta（键是信号日）：没有该字段的策略统一显示「—」。
+                var buyMeta = J.Map(J.Get(d, "buy_meta"));
+                string peakTxt = StMetaNum(buyMeta, "PEAKDEV", "F2");
+                string winTxt = StMetaNum(buyMeta, "WIN", "F2");
+                string scrTxt = StMetaNum(buyMeta, "SCR", "F4");
                 string note = Convert.ToString(J.Get(d, "note"));
                 // 清仓延后的那一笔：备注写「延后 N 天（计划清仓 YYYY-MM-DD）」
                 if (string.IsNullOrEmpty(note) && tradeNotes != null)
@@ -3420,21 +3450,40 @@ private void StRefreshCurStrategy()
                     string tn;
                     if (tradeNotes.TryGetValue(nkey, out tn)) note = tn;
                 }
-                int ri = grid.Rows.Add(code, name, buyDate, buyPx, sellDate, sellPx,
-                    retTxt, pnlTxt, daysTxt, note);
+                var cells = new List<string> {
+                    code, name, buyDate, buyPx, sellDate, sellPx,
+                    retTxt, pnlTxt, daysTxt
+                };
+                if (withDiag)
+                {
+                    cells.Add(peakTxt);
+                    cells.Add(winTxt);
+                    cells.Add(scrTxt);
+                }
+                cells.Add(note);
+
+                int ri = grid.Rows.Add(cells.ToArray());
                 var row = grid.Rows[ri];
                 row.DefaultCellStyle.SelectionBackColor = _cPanel;
                 row.DefaultCellStyle.SelectionForeColor = _cText;
-                // 盈亏着色（红涨绿跌）：收益、盈亏两列按正负上色。
+                // 盈亏着色（红涨绿跌）：按**列名**定位，列数变化也不会串到诊断列。
                 // 买不进的收益恒为 0 → 不着色（0 不是涨也不是跌）。
                 if (!isFail)
                 {
-                    if (retObj != null) row.Cells[6].Style.ForeColor = (J.Num(retObj) >= 0) ? C.Up : C.Down;
-                    if (pnlObj != null) row.Cells[7].Style.ForeColor = (J.Num(pnlObj) >= 0) ? C.Up : C.Down;
+                    if (retObj != null) row.Cells["ret"].Style.ForeColor = (J.Num(retObj) >= 0) ? C.Up : C.Down;
+                    if (pnlObj != null) row.Cells["pnl"].Style.ForeColor = (J.Num(pnlObj) >= 0) ? C.Up : C.Down;
                 }
             }
             grid.ResumeLayout();
             grid.Fit(240, 620);
+        }
+
+        /// <summary>从 buy_meta 取诊断数，缺失/非法显示「—」（普通策略没有这些字段）。</summary>
+        private static string StMetaNum(Dictionary<string, object> meta, string key, string fmt)
+        {
+            if (meta == null) return "—";
+            double? v = J.NumOrNull(J.Get(meta, key));
+            return v.HasValue ? v.Value.ToString(fmt) : "—";
         }
 
         /// <summary>买入日期（缺失返回空串，排序时排到后面）。</summary>
