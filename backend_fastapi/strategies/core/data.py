@@ -575,8 +575,9 @@ def load_names(codes: list[str]) -> dict[str, str]:
 
 # ---- 退市事件表（客户端静态表；后端只读这一份，不另建数据库副本）-----------------
 # 表在 `app/delist_events/delist_events.json`，随整目录分发到别的电脑。
-# 它是「某代码何时终止/暂停上市」的**唯一事实源**：没有历史 ST 区间表（见 todo/backlog.md
-# 第 5 条），但至少能让「当前名称已改成 XX退」的票在 ST 判定里有一个稳定名称，
+# 它是「某代码何时终止/暂停上市」的**唯一事实源**：ST 生效区间表另有其源
+# （数据目录 `state/st_intervals.json`，见 `core/st_intervals.py`），
+# 但至少能让「当前名称已改成 XX退」的票在 ST 判定里有一个稳定名称，
 # 并让报告能声明哪些票已退市（delist_date 之后本就无行情）。
 _DELIST_INTEGRITY = "STOCKPOOL_DELIST_EVENTS_V1"
 _DELIST_PATH = _config.PROJECT_DIR / "app" / "delist_events" / "delist_events.json"

@@ -54,6 +54,8 @@ import hashlib
 import time
 
 from . import data
+# ST 状态的 point-in-time 判定（**唯一实现在 core/**，股票池层与成交模型层共用）
+from core.st_intervals import st_type_at as _st_type_at_core
 
 # 与前端约定的排除特征键
 CATEGORIES = ("chinext", "star", "bse", "st", "star_st", "ipo", "sub_new", "micro", "delist")
@@ -216,20 +218,14 @@ def _parse_date(value):
 
 
 def st_type_at(intervals: list[dict] | None, day: dt.date) -> str:
-    """某日在 ST 区间表里的状态 —— **point-in-time 判定的唯一实现**。
+    """某日在 ST 区间表里的状态 —— point-in-time 判定。
 
-    区间口径：`start_date <= day < end_date`；`end_date` 为空表示至今仍生效。
-    返回 `""` / `"st"` / `"star_st"`。没有区间 = 从未戴帽（或已摘帽）。
+    ⚠️ **唯一实现已下沉到 `core/st_intervals.py`**：成交模型层要用同一条规则
+    判「当日主板风险警示股的涨跌幅是 5% 还是 10%」（2026-07-06 新规前 5%），
+    两边各写一份区间匹配 = 同一口径两个数 → 收在 core/（纯函数、无 IO）。
+    本函数保留原名与签名（调用点不变），内部转调 core 的那份。
     """
-    for iv in intervals or []:
-        start = _parse_date(iv.get("start_date"))
-        if start is None or start > day:
-            continue
-        end = _parse_date(iv.get("end_date"))
-        if end is not None and day >= end:
-            continue
-        return str(iv.get("st_type") or "")
-    return ""
+    return _st_type_at_core(intervals, day)
 
 
 def _spec_key(spec: dict) -> tuple:

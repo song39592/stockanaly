@@ -694,7 +694,7 @@ private void StRefreshCurStrategy()
             _stSellExitMode.Width = 250;
             _stSellExitMode.Items.AddRange(new string[] {
                 "关闭（不启用，与旧版一致）",
-                "开启（执行日触发，当日卖）",
+                "开启（执行日触发，按触发价卖）",
                 "T0触发隔日动作",
                 "T0触发忽视（只统计）",
             });
@@ -2043,6 +2043,8 @@ private void StRefreshCurStrategy()
             s += parts.Count == 0
                 ? " 两侧均未启用"
                 : " " + string.Join(" ", parts.ToArray());
+            // on 档的强平成交价 = **触发价**（阈值价），不是 sell_mode 的开盘/收盘价
+            if (mode == "on") s += " 按触发价成交";
             if (StStoppedOutCooldown()) s += " 抑制买回(占位)";
             return s + "]";
         }
@@ -2926,6 +2928,9 @@ private void StRefreshCurStrategy()
                     : (sxTpOn ? "仅止盈" : (sxSlOn ? "仅止损" : "两侧未启用"));
                 _stResultStatus.Text += " · 止盈止损[" + label + " " + sides
                     + " 命中 " + (tp + sl) + " 卖出 " + sold + " 次";
+                // 成交价口径必须自证：触发价（阈值价）vs sell_mode —— 两者净值不同
+                string pxSrc = J.StrOr(J.Get(sx, "fill_price_source"), "");
+                if (pxSrc == "trigger") _stResultStatus.Text += " 按触发价成交";
                 int undec = (int)StM(sx, "undecidable_points");
                 if (undec > 0) _stResultStatus.Text += " 判不出 " + undec;
                 object cooldownObj;

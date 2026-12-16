@@ -30,7 +30,8 @@ _ORDER = {"ex": 0, "sell": 1, "buy": 2}
 
 
 def _build_trades_shares(codes, common, raw_by_code, buy_events, sell_events,
-                         ex_events, ledger_positions, reasons_index):
+                         ex_events, ledger_positions, reasons_index,
+                         st_intervals=None):
     """逐笔「一买一卖」明细 + 逐票汇总（股数口径）。
 
     参数：
@@ -114,7 +115,8 @@ def _build_trades_shares(codes, common, raw_by_code, buy_events, sell_events,
                 "feasible": cur["feasible_all"],
                 "blocked_by": cur["blocked_by"],
             }
-            feas = _feasibility(code, raw, common, cur["buy_days"], cur["sell_days"])
+            feas = _feasibility(code, raw, common, cur["buy_days"], cur["sell_days"],
+                                st_intervals=(st_intervals or {}).get(code))
             rec["feasible"] = feas["feasible"]
             rec["blocked_by"] = feas["blocked_by"]
             rec["blocked_counts"] = feas["blocked_counts"]
