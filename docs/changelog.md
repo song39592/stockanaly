@@ -17,6 +17,9 @@
 
 ### 新增
 
+- **成交明细表按报告字段自适应列数**：仅当逐笔带 `buy_meta.PEAKDEV/WIN/SCR`
+  时显示三列诊断因子，普通报告保持原 10 列；切换列结构时重置排序，盈亏着色
+  改按列名定位，避免列数变化导致串列。
 - **新增 `jwzz_cross_all_diag` 策略**：沿用 `jwzz_cross_all` 全量上穿买入 / 下穿卖出口径，
   默认取抄底稳健参数 `cp10 / threshold=-150 / smooth10 / position1`。新买入信号的
   `buy_meta` 增加信号日 `signal_date / PEAKDEV / WIN / SCR`，按截止日重算筹码指标、
