@@ -120,7 +120,14 @@ def jwzz_cross_safe(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 9
 
     # ---- 炸板矩阵（C×T）：某票某日是否「涨停开盘且盘中炸板」 ----
     #    口径与统计层的可行性判定**同一份**（core/limit_price.py）。
-    broken_m = broken_limit_up_panel(bars, cols, day_index) if skip_broken else None
+    #    ⚠️ 涨跌停幅度按 **point-in-time ST**：主板风险警示股 2026-07-06 前 ±5%
+    #    → 炸板判定必须按**当日**幅度算，否则 ST 票的「涨停开盘」判不出来。
+    if skip_broken:
+        st_map = data.load_st_intervals(list(cols))
+        broken_m = broken_limit_up_panel(bars, cols, day_index,
+                                         st_intervals=st_map)
+    else:
+        broken_m = None
 
     for t, day in enumerate(day_index):
         day_bull = np.flatnonzero(bull_m[:, t])

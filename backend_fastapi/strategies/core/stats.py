@@ -83,9 +83,13 @@ from core.limit_price import (
     is_limit_up as _is_limit_up,
     limit_open_action as _limit_open_action,
     limit_pct as _limit_pct,
+    limit_pct_series as _limit_pct_series,
     limit_prices as _limit_prices,
     limit_trigger_buy as _limit_trigger_buy,
 )
+# ST 状态的 point-in-time 判定（唯一实现在 core/st_intervals.py）→
+# 主板风险警示股 2026-07-06 前的涨跌幅是 ±5% → 涨跌停价必须**逐日**取当日幅度。
+from core.st_intervals import st_day_types as _st_day_types
 # 「等权全池」这条基准口径的**唯一实现**在中立内核包 formulas/market.py
 # （择时类策略算「大盘状态」时用的是同一份 —— 两处各写一份 = 同一口径两个数）。
 from formulas.market import equal_weight_returns
@@ -111,8 +115,8 @@ from strategies.core.shares_model import (            # noqa: E402
 #   · 目标股数按**开盘价**换算 → 与成交价同一基准，不错配；
 #   · 每个执行日都把组合**再平衡到当日目标权重**（非调仓日也随价格漂移微调）。
 # ⚠️ 与 v3（权重口径 + 隔日收盘卖）**不可直接对比**。
-SCHEMA_VERSION = 5
-EXECUTION_MODEL = "shares_cash_next_open_open_strict_fill"
+SCHEMA_VERSION = 105
+EXECUTION_MODEL = "shares_cash_next_open_open_strict_fill_st_aware"
 
 # 🆕 卖出价口径（2026-12-08 加；2026-12-09 起**默认 open**）
 #
@@ -244,44 +248,51 @@ def _side_version(base_version: int, buy_mode: str, sell_mode: str, side: str) -
 
 
 #: 基础成交价档 → (schema_version, equity_model)（off 档，逐位不变）。
+#: ⚠️ 2026-12-16：ST 涨跌幅改为 **point-in-time**（主板风险警示股 2026-07-06 新规前
+#:    是 ±5%）→ 一字板判定变了 → **全部执行模型换新编号 = 旧号 + 100**，
+#:    旧编号（5-96）**作废且不复用**（旧报告仍是旧口径，不能与新报告直接对比）。
 _BASE_EXECUTION = {
-    (BUY_MODE_OPEN, SELL_MODE_OPEN): (5, _MODEL_OPEN_OPEN),
-    (BUY_MODE_OPEN, SELL_MODE_CLOSE): (6, _MODEL_OPEN_CLOSE),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN): (7, _MODEL_TRIGGER_OPEN),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE): (8, _MODEL_TRIGGER_CLOSE),
+    (BUY_MODE_OPEN, SELL_MODE_OPEN): (105, _MODEL_OPEN_OPEN),
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE): (106, _MODEL_OPEN_CLOSE),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN): (107, _MODEL_TRIGGER_OPEN),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE): (108, _MODEL_TRIGGER_CLOSE),
 }
 #: 两侧都启用时的非 off 档 → (schema_version, equity_model)。
 #: 用户确认的 9/10/11 是**默认买/卖组合 + 两侧都启用**；其余组合顺延。
-#: ⚠️ 2026-12-15：**on 档（触发当日卖）换到新编号 57-60** —— 强平成交价从
-#:    「sell_mode 的开盘/收盘价」改成「**触发价**（阈值价）」→ 净值口径变了，
-#:    旧的 9/12/15/18（含其侧开关变体）**作废且不复用**。
-#:    t0_next（10/13/16/19）与 t0_ignore（11/14/17/20）的成交价口径**没变**
-#:    （t0_next 在下一执行日按当日 sell_mode 成交）→ 编号保持不变，旧报告仍可比。
+#: ⚠️ 2026-12-15：**on 档（触发当日卖）换过一轮编号** —— 强平成交价从
+#:    「sell_mode 的开盘/收盘价」改成「**触发价**（阈值价）」→ 净值口径变了。
+#: ⚠️ 2026-12-16：ST 涨跌幅口径再变一轮 → 全部再 +100（见 `_BASE_EXECUTION`）。
+#:    t0_next / t0_ignore 的成交价口径**没变**（t0_next 在下一执行日按当日
+#:    sell_mode 成交）→ 但幅度口径变了 → 同样换新编号，旧报告不可直接对比。
 _BOTH_EXECUTION = {
-    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_ON): (57, _MODEL_OPEN_OPEN),
-    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_NEXT): (10, _MODEL_OPEN_OPEN),
-    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_IGNORE): (11, _MODEL_OPEN_OPEN),
-    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_ON): (58, _MODEL_OPEN_CLOSE),
-    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_NEXT): (13, _MODEL_OPEN_CLOSE),
-    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_IGNORE): (14, _MODEL_OPEN_CLOSE),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_ON): (59, _MODEL_TRIGGER_OPEN),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_NEXT): (16, _MODEL_TRIGGER_OPEN),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_IGNORE): (17, _MODEL_TRIGGER_OPEN),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_ON): (60, _MODEL_TRIGGER_CLOSE),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_NEXT): (19, _MODEL_TRIGGER_CLOSE),
-    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_IGNORE): (20, _MODEL_TRIGGER_CLOSE),
+    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_ON): (157, _MODEL_OPEN_OPEN),
+    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_NEXT): (110, _MODEL_OPEN_OPEN),
+    (BUY_MODE_OPEN, SELL_MODE_OPEN, SELL_EXIT_IGNORE): (111, _MODEL_OPEN_OPEN),
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_ON): (158, _MODEL_OPEN_CLOSE),
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_NEXT): (113, _MODEL_OPEN_CLOSE),
+    (BUY_MODE_OPEN, SELL_MODE_CLOSE, SELL_EXIT_IGNORE): (114, _MODEL_OPEN_CLOSE),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_ON): (159, _MODEL_TRIGGER_OPEN),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_NEXT): (116, _MODEL_TRIGGER_OPEN),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_OPEN, SELL_EXIT_IGNORE): (117, _MODEL_TRIGGER_OPEN),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_ON): (160, _MODEL_TRIGGER_CLOSE),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_NEXT): (119, _MODEL_TRIGGER_CLOSE),
+    (BUY_MODE_LIMIT_TRIGGER, SELL_MODE_CLOSE, SELL_EXIT_IGNORE): (120, _MODEL_TRIGGER_CLOSE),
 }
+
+#: 执行模型名的口径后缀（涨跌停幅度 = point-in-time ST 口径）。
+_ST_AWARE_SUFFIX = "_st_aware"
 
 #: (buy_mode, sell_mode, sell_exit_mode, enabled_sides) → (schema_version, equity_model)
 #: —— **唯一登记表**。off 档忽略侧开关，只登记 "both" 一个规范键。
 EXECUTION_PROFILES = {}
 for (_buy, _sell), (_base_ver, _base_model) in _BASE_EXECUTION.items():
-    EXECUTION_PROFILES[(_buy, _sell, SELL_EXIT_OFF, "both")] = (_base_ver, _base_model)
+    EXECUTION_PROFILES[(_buy, _sell, SELL_EXIT_OFF, "both")] = (
+        _base_ver, _base_model + _ST_AWARE_SUFFIX)
 for (_buy, _sell, _mode), (_both_ver, _base_model) in _BOTH_EXECUTION.items():
     for _side, _tp, _sl in _EXIT_SIDE_FLAGS:
         EXECUTION_PROFILES[(_buy, _sell, _mode, _side)] = (
             _side_version(_both_ver, _buy, _sell, _side),
-            _exit_model(_base_model, _mode, _side))
+            _exit_model(_base_model, _mode, _side) + _ST_AWARE_SUFFIX)
 #: 所有已登记的执行模型名（供报告 / 前端校验取值合法）。
 EXECUTION_MODELS = tuple(v[1] for v in EXECUTION_PROFILES.values())
 
@@ -426,10 +437,12 @@ def _native(series: pd.Series):
 #    上面按旧名（`_limit_pct` / `_limit_prices` / `_is_limit_up` / `_is_limit_down`）
 #    转出，调用点与单测都保持不变；改口径请改 `core/limit_price.py`。
 #
-#    口径要点（详见该文件）：幅度按板块（主板 10%、双创 20%）；
+#    口径要点（详见该文件）：幅度按 **(板块, 交易日, 是否风险警示)** —— 主板非 ST 10%、
+#    主板风险警示股 2026-07-06 新规生效前 ±5%（之后 10%）、双创 20%（含 ST）；
+#    ST 状态按 point-in-time 区间表逐日取（`core/st_intervals.py`）；
 #    涨停价 = round(昨收 × (1 ± 幅度), 2)；一字涨停 = 全天最低价 ≥ 涨停价（买不进）；
 #    一字跌停 = 全天最高价 ≤ 跌停价（卖不出）；买卖方向各判各的。
-#    ⚠️ 已知缺口：ST 2025-04 前的 5%、北交所 30% 未覆盖。
+#    ⚠️ 已知缺口：北交所 30% 未覆盖（默认回测范围已剔除）。
 #    ⚠️ 涨跌停作用于**原始价**，hfq 会平滑除权跳空、掩盖真实涨跌停，
 #    故本模块的可行性判定一律用 raw。
 
@@ -527,7 +540,8 @@ def _load_ex_dividends(ex_dividend_by_code: dict | None, codes: list[str],
 # ---------------------------------------------------------------- 可行性判定
 
 def _feasibility(code: str, raw: pd.DataFrame | None, dates: list[str],
-                 buy_days: list[int], sell_days: list[int]) -> dict:
+                 buy_days: list[int], sell_days: list[int],
+                 st_intervals: list[dict] | None = None) -> dict:
     """整手 / 涨跌停 / 停牌的可行性判定（**只影响明细，不影响净值**）。
 
     返回 {"feasible","blocked_by","blocked_counts","lot_fail"}：
@@ -537,6 +551,9 @@ def _feasibility(code: str, raw: pd.DataFrame | None, dates: list[str],
 
     `raw` 是**未复权** OHLCV，缺该票数据时一律按「可成交」处理并由调用方计数为
     「无法判定」——不能因为缺数据就静默当成可成交。
+
+    `st_intervals` = 该票的 ST 区间记录 → 逐日取涨跌幅幅度
+    （主板风险警示股 2026-07-06 前 ±5%），与成交模型层同一口径。
     """
     out = {"feasible": True, "blocked_by": None,
            "blocked_counts": {"suspended": 0, "limit_up": 0, "limit_down": 0}}
@@ -548,9 +565,13 @@ def _feasibility(code: str, raw: pd.DataFrame | None, dates: list[str],
     low = raw["low"] if "low" in raw.columns else None
     close = raw["close"] if "close" in raw.columns else None
     prev = close.shift(1) if close is not None else None
-    thr = _limit_pct(code)
+    base_thr = _limit_pct(code)
+    raw_days = [str(x)[:10] for x in raw.index]
+    thr_map = {d: float(v) for d, v in zip(
+        raw_days, _limit_pct_series(code, raw_days,
+                                    _st_day_types(st_intervals, raw_days)))}
 
-    pos_of = {d: i for i, d in enumerate([str(x)[:10] for x in raw.index])}
+    pos_of = {d: i for i, d in enumerate(raw_days)}
     for is_buy, days in ((True, buy_days), (False, sell_days)):
         for t in days:
             d = dates[t]
@@ -573,6 +594,7 @@ def _feasibility(code: str, raw: pd.DataFrame | None, dates: list[str],
             # 买卖方向各判各的：买入侧只认「买不进」（一字涨停），
             # 卖出侧只认「卖不出」（一字跌停）。一字跌停时**买入是能成交的**
             # （板上是卖单），一字涨停时**卖出是能成交的**（板上是买单）。
+            thr = thr_map.get(d, base_thr)
             blocked = (_is_limit_up(hi, lo, float(pc), thr) if is_buy
                        else _is_limit_down(hi, lo, float(pc), thr))
             if blocked:
@@ -610,6 +632,7 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             take_profit_pct: float = 0.10,
             stop_loss_pct: float = 0.10,
             stopped_out_cooldown: bool = False,
+            st_intervals: dict | None = None,
             ex_dividend_by_code: dict | None = None,
             drop_warn_ratio: float = 0.5) -> dict:
     """按目标权重序列 + 收盘价序列，统计组合净值、指标与逐笔明细。
@@ -634,6 +657,10 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                          不重分配给其他票（与「一字涨停买不进」同一口径）。
       abnormal_by_code  {code: abnormal_detail(..., lag=1) 的逐日 DataFrame}，
                          已裁到回测区间；由 data.load_abnormal_for 独立取数（含预热）。
+      st_intervals      {code: [ST 区间记录]}（point-in-time 风险警示状态，数据源 =
+                         数据目录 `state/st_intervals.json`）→ 涨跌停幅度**逐日**取：
+                         主板风险警示股 2026-07-06 新规生效前 ±5%、之后 10%；
+                         双创 20%（含 ST）。不给 = 按板块幅度（旧口径）。
       abnormal_filter   过滤类型集合（price/turnover/severe/near），空=不过滤。
                          **买入时**判定：与一字板/撤单并列，拦下的建仓额度当日为现金、
                          不重分配；`valid=False`（判不出来）一律放行并显式计数。
@@ -918,7 +945,18 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         prev_close = np.full(T, np.nan)
         prev_in_series = np.concatenate(([np.nan], rclose.to_numpy(dtype=float)[:-1]))
         prev_close[has] = prev_in_series[take[has]]
-        thr_j = _limit_pct(code)
+        # ⚠️ 幅度**逐日**取（不是每票一个常量）：主板风险警示股在 2026-07-06
+        # 新规生效前是 ±5%（point-in-time 判定 → 同一只票戴帽前 10%、戴帽期间 5%、
+        # 摘帽后 10%）。老口径一律按 10% → 历史 ST 的「一字跌停卖不出」判不出来
+        # → 按开盘价成交 → 收益偏乐观（口径要点见 core/limit_price.py）。
+        base_thr = _limit_pct(code)
+        raw_days = [str(d)[:10] for d in raw.index]
+        thr_row = _limit_pct_series(code, raw_days,
+                                    _st_day_types((st_intervals or {}).get(code),
+                                                  raw_days))
+        thr_map = {d: float(v) for d, v in zip(raw_days, thr_row)}
+        thr_j = np.fromiter((thr_map.get(d, base_thr) for d in common),
+                            dtype=float, count=T)
         up_px, dn_px = _limit_prices(prev_close, thr_j)
         one_up = bar & np.isfinite(up_px) & (up_px > 0) & (low_a >= up_px)
         one_dn = bar & np.isfinite(dn_px) & (dn_px > 0) & (high_a <= dn_px)
@@ -955,7 +993,7 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                 _limit_open_action(float(ropen.iloc[i]), float(rhigh.iloc[i]),
                                    float(rlow.iloc[i]), float(rclose.iloc[i]),
                                    float(prev_in_series[i]) if np.isfinite(prev_in_series[i]) else 0.0,
-                                   thr_j, limit_open_policy)
+                                   float(thr_row[i]), limit_open_policy)
                 for i in range(len(raw.index))])
             m_cancel[:, j] = pd.Series(acts == _ACT_CANCEL, index=raw.index) \
                 .reindex(common).fillna(False).to_numpy()
@@ -1393,6 +1431,14 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
 
     # ---- 指标 ----
     flags: list[str] = []
+    # 涨跌停幅度口径（**物理约束**，不是用户选项）：主板风险警示股在 2026-07-06
+    # 新规生效前是 ±5% → 一字板判定必须按**当日**幅度算。
+    flags.append(
+        "limit_st_aware: 涨跌停幅度按 **point-in-time ST 口径**判定 —— "
+        "主板风险警示股（ST/*ST）在 2026-07-06 新规生效前是 ±5%（之后 10%），"
+        "创业板/科创板 20%、北交所 30%（未覆盖）不变。"
+        "旧口径一律按 10% → 历史 ST 的「一字跌停卖不出」判不出来 → 按开盘价成交"
+        "→ 收益偏乐观；**旧报告（无 limit_st_aware 字段）与本报告不可直接对比**。")
     if n_bad:
         # 命中就必须喊出来：这些点被当成 0 收益处理了，不说的话就是**静默改数据**。
         sample = "、".join(sorted(bad_codes)[:8])
@@ -1612,7 +1658,8 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         codes, common, raw_by_code or {},
         buy_events, sell_events, ex_events_log,
         ledger.positions(),
-        reasons_index=reasons_for_trades)
+        reasons_index=reasons_for_trades,
+        st_intervals=st_intervals)
 
     # `eff` = **已平仓**的持仓段（不含 mark-to-market 的未平仓段）。
     # ⚠️ 这里**不能**再按 `shares > 0` 过滤：净值是权重口径、根本不模拟股数，
@@ -1679,6 +1726,10 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         "execution_model": equity_model,
         "buy_mode": buy_mode,
         "sell_mode": sell_mode,
+        # 涨跌停幅度口径：point-in-time ST（主板风险警示股 2026-07-06 新规前 ±5%）
+        # → 一字板判定按**当日**幅度算。旧报告无此字段 = 旧口径（一律按板块幅度）。
+        "limit_st_aware": True,
+        "limit_st_rule_date": "2026-07-06",
         # ---- 卖出止盈止损（off 档 = 旧报告默认，逐位不变）----
         # ⚠️ 旧报告没有这些字段 → 等价于 off；新 off 档保持 5-8，
         #    非 off 档由 EXECUTION_PROFILES 按「档位×启用侧」分配独立版本号。

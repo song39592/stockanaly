@@ -254,6 +254,18 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                        `metrics.sell_mode` / `metrics.equity_model` +
                                        `metrics.schema_version` 自证（四种组合各自一个
                                        版本号，见 stats.EXECUTION_PROFILES）。
+                                       **涨跌停幅度（物理约束，不是可选项）**：
+                                       `metrics.limit_st_aware` / `scope.limit_st_aware`
+                                       = **point-in-time ST** —— 主板风险警示股在
+                                       2026-07-06 新规生效前是 ±5%（之后 10%），
+                                       创业板/科创板 20%（含 ST）、北交所 30%（未覆盖）；
+                                       ST 状态取自 `core/st_intervals.py`（区间表
+                                       `state/st_intervals.json`）→ 同一只票戴帽前 10%、
+                                       戴帽期间 5%、摘帽后 10%，**逐日**取当日幅度。
+                                       ⚠️ 老口径一律按 10% → 历史 ST 的「一字跌停
+                                       卖不出」判不出来 → 按开盘价成交 → 收益偏乐观；
+                                       **旧报告（无 limit_st_aware）与新报告不可直接
+                                       对比**（执行模型版本号已全部 +100）。
                                        scope.sell_exit_mode + **sell_exit** =
                                        卖出止盈止损（四档单选，请求体可选，默认 `off`
                                        = 与旧回测逐位一致）：
@@ -298,15 +310,16 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                        `fill_price_source`（trigger / sell_mode / none）与
                                        `metrics.sell_exit_sides` /
                                        `metrics.sell_exit_fill_price_source` 自证口径。
-                                       ⚠️ off 档保持 `metrics.schema_version` 5-8；
-                                       默认组合 t0_next/t0_ignore 为 **10/11**
-                                       （其余成交价组合 13/14/16/17/19/20，见
-                                       EXECUTION_PROFILES）；**on 档换成 57-60**
-                                       （触发价成交口径 → 旧的 9/12/15/18 作废不复用），
-                                       单侧启用/两侧都关另有独立编号。
-                                       不可与 off / 旧报告直接对比。**旧报告（SCHEMA /6
-                                       且无 sell_exit_mode 字段）等价于 off，仍可比**；
-                                       报告 SCHEMA 从 /6 升到 /9 仅因字段集合增加。
+                                       ⚠️ off 档 `metrics.schema_version` = **105-108**；
+                                       默认组合 t0_next/t0_ignore = **110/111**
+                                       （其余成交价组合 113/114/116/117/119/120，见
+                                       EXECUTION_PROFILES）；**on 档 = 157**（默认组合；
+                                       其余成交价组合 158/159/160），仅止盈/仅止损/两侧
+                                       都关另有独立编号（默认组合 169/172/175）。
+                                       ⚠️ 2026-12-16 涨跌停幅度改 point-in-time ST 口径
+                                       → **全部模型换新编号 = 旧号 + 100**，旧编号
+                                       （5-96）作废不复用 → **旧报告与新报告不可直接对比**；
+                                       报告 SCHEMA 从 /6 升到 /10 仅因字段集合增加。
 POST /api/strategies/recommend          → 启动「单日策略」异步任务（目标执行日 → 信号日
                                         由后端反推；date-context 给默认执行日 / 数据状态）
 GET  /api/strategies/recommend/result   → 三档 buy/sell/hold + 两张完整持仓表：

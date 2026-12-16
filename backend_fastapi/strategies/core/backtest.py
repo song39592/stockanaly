@@ -351,6 +351,16 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
     except Exception as exc:               # noqa: BLE001 - 取不到不该拖垮回测
         errors.append(f"除权明细取数失败：{type(exc).__name__}: {exc}")
 
+    # 阶段 4c：ST 区间表（point-in-time 风险警示状态）。
+    # 主板风险警示股在 2026-07-06 新规生效前是 ±5% → 涨跌停价必须**逐日**按当日
+    # 幅度算，否则「一字跌停卖不出」判不出来 → 卖出按开盘价成交 → 收益偏乐观。
+    # 取不到表 → 退回「非风险警示」的板块幅度（并在报告里留痕），不中止回测。
+    st_intervals: dict = {}
+    try:
+        st_intervals = data.load_st_intervals(list(codes or []))
+    except Exception as exc:               # noqa: BLE001 - 取不到不该拖垮回测
+        errors.append(f"ST 区间表取数失败（本次按板块幅度判涨跌停）：{type(exc).__name__}: {exc}")
+
     # 阶段 5：统计与写报告（这一段不可细分 → 进度停在本阶段起点）。
     _prog.begin("stats")
     core = stats.compute(positions, close_by_code, initial_capital=initial_capital,
@@ -372,6 +382,7 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                          take_profit_pct=take_profit_pct,
                          stop_loss_pct=stop_loss_pct,
                          stopped_out_cooldown=stopped_out_cooldown,
+                         st_intervals=st_intervals,
                          ex_dividend_by_code=ex_dividend_by_code)
 
     trades: list[dict] = core.pop("trades", []) or []
@@ -517,6 +528,12 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
             "buy_mode": buy_mode,
             # 卖出价口径（open = 执行日开盘价 = 默认；close = 执行日收盘价 = 备选档）
             "sell_mode": sell_mode,
+            # 涨跌停幅度口径：**point-in-time ST**（主板风险警示股 2026-07-06 新规前
+            # 是 ±5%，之后 10%）→ 一字板判定按**当日**幅度算。落盘自证，
+            # 旧报告（无此字段）= 旧口径（一律按板块幅度）→ 不可与新报告直接对比。
+            "limit_st_aware": True,
+            "limit_st_rule_date": "2026-07-06",
+            "st_intervals_codes": len(st_intervals or {}),
             # 卖出止盈止损：off = 旧口径（旧报告缺字段时按 off 处理）；
             # 阈值为归一化小数（0.10 = 10%），cooldown 仅占位、引擎未实现抑制。
             # 启用侧单独落盘：报告要能自证「这一侧真的参与判定」。

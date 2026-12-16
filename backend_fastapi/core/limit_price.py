@@ -16,10 +16,15 @@
 
 ## 口径要点（逐条写死，避免歧义）
 
-  * **涨跌停幅度按板块**：主板 10%、双创（30/301/688/689 开头）20%。
-    ⚠️ 已知不精确（与 stats 侧历史口径完全一致，改这里 = 改那里）：
-    ST 自 2025-04 起由 5% 改为 10%（现行口径一律按 10% 处理，跨 2025-04 的区间早期会偏松）、
-    北交所 30% 未覆盖、本地行情无 ST 标识。
+  * **涨跌停幅度按 (板块, 交易日, 是否风险警示)**：
+    - 双创（30/301/688/689 开头）**20%**（风险警示股也是 20%，注册制起）；
+    - 主板 **10%**；**主板风险警示股（ST/*ST）在 2026-07-06 之前是 ±5%**
+      —— 沪深北交易所《交易规则（2026年修订）》：2026-04-24 发布、
+      **2026-07-06 正式施行**，主板风险警示股涨跌幅限制 5% → 10%
+      （创业板 / 科创板风险警示股 20%、北交所 30% 均不变）；
+    - ST 状态按 **point-in-time 区间表**判定（`core/st_intervals.py`）→ 同一只票
+      戴帽前 10%、戴帽期间 5%、摘帽后 10%，**逐日**取当日幅度。
+    ⚠️ 仍未覆盖：**北交所 30%**（默认回测范围已剔除北交所，见文末「已知分歧」）。
   * **涨停价 / 跌停价** = `round(昨收 × (1 ± 幅度), 2)`（交易所四舍五入到分）。
     按**价比对**比按「收盘涨跌幅 ≥ 幅度」准：昨收 10.00 的涨停价是 11.00，
     而 9.8% 的涨幅阈值对应 10.98，中间那 0.02 的缝隙会把
@@ -73,9 +78,18 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-# 涨跌停阈值：主板 10%、双创 20%（见模块 docstring 的已知不精确项）
-BOARD_LIMIT = 0.20        # 创业板(30/301)/科创板(688/689)
-MAIN_LIMIT = 0.10         # 主板（ST 自 2025-04 起也是 10%）
+from .st_intervals import st_day_types
+
+# 涨跌停阈值：主板 10%、双创 20%（见模块 docstring 的口径要点）
+BOARD_LIMIT = 0.20        # 创业板(30/301)/科创板(688/689) —— 风险警示股也是 20%
+MAIN_LIMIT = 0.10         # 主板非风险警示（ST/*ST 戴帽期间见 ST_LIMIT）
+
+#: 主板风险警示股（ST/*ST）的**旧**日涨跌幅：±5%。
+ST_LIMIT = 0.05
+#: 新《交易规则》生效日：2026-04-24 发布、**2026-07-06 正式施行**
+#: （主板风险警示股涨跌幅 5% → 10%；双创 20%、北交所 30% 不变）。
+#: ⚠️ 早前本文件写的是「2025-04」—— **那是错的**（官方口径是 2026-07-06）。
+ST_LIMIT_CHANGE_DATE = "2026-07-06"
 
 # 炸板判定的相对容差（见模块 docstring）
 BROKEN_TOL = 0.002        # 0.2%
@@ -100,16 +114,48 @@ ACT_BUY = "buy"          # 可以建仓
 ACT_CANCEL = "cancel"    # 撤单 → 当日不建仓
 
 
-def limit_pct(code: str) -> float:
-    """该代码所属板块的涨跌停阈值（**现行口径**：主板 10%、双创 20%）。
+def limit_pct(code: str, day=None, is_st: bool = False) -> float:
+    """该代码在**指定交易日**的涨跌停阈值。
 
-    ⚠️ 已知不精确：ST 自 2025-04 起由 5% 改为 10%（现行口径一律按 10% 处理，
-    跨 2025-04 的区间早期会偏松）、北交所 30% 未覆盖、本地行情无 ST 标识。
+    口径（唯一实现，见模块 docstring）：
+      * 双创（30/301/688/689）→ **20%**（风险警示股也是 20%）；
+      * 主板 + **风险警示**（ST/*ST）+ 交易日 **< 2026-07-06** → **5%**；
+      * 其余（主板非 ST，含 2026-07-06 起的 ST）→ **10%**。
+
+    ⚠️ `day` 缺省（None）时按**非风险警示**处理 → 主板 10%（旧调用点的行为）。
+    ⚠️ **仍未覆盖北交所 30%**（默认回测范围已剔除北交所，见文末「已知分歧」）。
     """
     c = str(code)
     if c.startswith(("300", "301", "688", "689")):
         return BOARD_LIMIT
+    if is_st and _before_st_rule_change(day):
+        return ST_LIMIT
     return MAIN_LIMIT
+
+
+def _before_st_rule_change(day) -> bool:
+    """该交易日是否还在**主板风险警示股 ±5%** 的旧规期内。"""
+    d = str(day or "")[:10]
+    return bool(d) and d < ST_LIMIT_CHANGE_DATE
+
+
+def limit_pct_series(code: str, days: list[str], st_types: list[str]) -> np.ndarray:
+    """逐日的涨跌停幅度（长度 = len(days)）—— 成交模型按日批量算的唯一入口。
+
+    `st_types` = 逐日的 ST 状态（`""` / `"st"` / `"star_st"`，
+    由 `core/st_intervals.st_day_types` 按 point-in-time 区间表给出）。
+    """
+    days = list(days or [])
+    out = np.full(len(days), MAIN_LIMIT, dtype=float)
+    if not days:
+        return out
+    base = limit_pct(code)
+    out[:] = base
+    for i, t in enumerate(st_types or []):
+        if not t:
+            continue
+        out[i] = limit_pct(code, days[i], is_st=True)
+    return out
 
 
 def limit_prices(prev_close: float, thr: float) -> tuple[float, float]:
@@ -296,7 +342,8 @@ def limit_trigger_buy(close: float, high: float, low: float,
 
 
 def broken_limit_up_panel(bars: dict[str, pd.DataFrame], codes: list[str],
-                           days: list[str], tol: float = BROKEN_TOL) -> np.ndarray:
+                           days: list[str], tol: float = BROKEN_TOL,
+                           st_intervals: dict | None = None) -> np.ndarray:
     """把 `{code: OHLC}` 算成「统一交易日轴」上的**炸板矩阵**（C×T bool）。
 
     与 `formulas/jwzz.py` 的 `jwzz_panel` 同构：行 = `codes` 的顺序，列 = `days`；
@@ -307,6 +354,8 @@ def broken_limit_up_panel(bars: dict[str, pd.DataFrame], codes: list[str],
         bars   {code: DataFrame}，需含 open / low / close（缺列 → 该票整行 False）
         codes  行顺序（通常是策略面板的 `cols`）
         days   统一交易日轴（升序）
+        st_intervals  {code: [区间记录]} → 该票逐日是否为风险警示（ST/*ST），
+                       用于**逐日**取涨跌幅幅度（主板风险警示股 2026-07-06 前 ±5%）
 
     返回：np.ndarray(bool, shape=(len(codes), len(days)))
     """
@@ -314,6 +363,7 @@ def broken_limit_up_panel(bars: dict[str, pd.DataFrame], codes: list[str],
     if not codes or not days:
         return out
     day_pos = {str(d)[:10]: i for i, d in enumerate(days)}
+    st_map = st_intervals or {}
     for r, code in enumerate(codes):
         df = (bars or {}).get(code)
         if df is None or getattr(df, "empty", True):
@@ -327,8 +377,11 @@ def broken_limit_up_panel(bars: dict[str, pd.DataFrame], codes: list[str],
             continue
         # 昨收 = 该票**自己上一根 K 线**的收盘（停牌跨天时交易所也用最后一个收盘价）
         prev = np.concatenate(([np.nan], cl[:-1]))
-        thr = limit_pct(code)
-        up = prev * (1.0 + thr)
+        # 逐日幅度：主板风险警示股在 2026-07-06 前是 ±5%（point-in-time 判定）
+        raw_days = [str(d)[:10] for d in df.index]
+        thr_row = limit_pct_series(code, raw_days,
+                                   st_day_types(st_map.get(code), raw_days))
+        up = prev * (1.0 + thr_row)
         ok = np.isfinite(up) & (up > 0) & np.isfinite(o) & np.isfinite(lo)
         opened = ok & (o >= up * (1.0 - tol))
         # 炸板 = 盘中跌破**自己的开盘价**（涨停开盘时开盘价就是涨停价）——
@@ -344,10 +397,12 @@ def broken_limit_up_panel(bars: dict[str, pd.DataFrame], codes: list[str],
 
 
 __all__ = [
-    "BOARD_LIMIT", "MAIN_LIMIT", "BROKEN_TOL",
+    "BOARD_LIMIT", "MAIN_LIMIT", "ST_LIMIT", "ST_LIMIT_CHANGE_DATE",
+    "BROKEN_TOL",
     "POLICY_KEEP", "POLICY_CANCEL", "POLICY_RESEAL", "POLICIES", "POLICY_LABELS",
     "ACT_NA", "ACT_BUY", "ACT_CANCEL",
-    "limit_pct", "limit_prices", "is_limit_up", "is_limit_down",
+    "limit_pct", "limit_pct_series", "limit_prices",
+    "is_limit_up", "is_limit_down",
     "limit_up_open_broke", "limit_open_action", "limit_trigger_buy",
     "broken_limit_up_panel",
 ]

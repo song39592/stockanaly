@@ -87,7 +87,7 @@ class TestSellExit(unittest.TestCase):
             self.assertEqual(legacy["metrics"][key], off["metrics"][key], key)
         self.assertEqual(legacy["trades"], off["trades"])
         self.assertEqual(off["sell_exit"]["hits"]["sold"], 0)
-        self.assertEqual(off["metrics"]["schema_version"], 5)
+        self.assertEqual(off["metrics"]["schema_version"], 105)
 
     # ---------------------------------------------------------------- on
     def test_on_forces_exit_on_trigger_day(self):
@@ -262,52 +262,46 @@ class TestSellExit(unittest.TestCase):
 
 
 class TestSellExitProfileRegistry(unittest.TestCase):
-    """版本登记表：唯一权威、版本不复用、旧 off 映射不变。"""
+    """版本登记表：唯一权威、版本不复用、旧编号全部作废。"""
 
-    def test_off_profiles_keep_legacy_versions(self):
+    def test_off_profiles_use_st_aware_versions(self):
+        """⚠️ 涨跌停幅度改 point-in-time ST 口径 → off 档也换新编号（105-108）。"""
         expect = {
-            (stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN): 5,
-            (stats.BUY_MODE_OPEN, stats.SELL_MODE_CLOSE): 6,
-            (stats.BUY_MODE_LIMIT_TRIGGER, stats.SELL_MODE_OPEN): 7,
-            (stats.BUY_MODE_LIMIT_TRIGGER, stats.SELL_MODE_CLOSE): 8,
+            (stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN): 105,
+            (stats.BUY_MODE_OPEN, stats.SELL_MODE_CLOSE): 106,
+            (stats.BUY_MODE_LIMIT_TRIGGER, stats.SELL_MODE_OPEN): 107,
+            (stats.BUY_MODE_LIMIT_TRIGGER, stats.SELL_MODE_CLOSE): 108,
         }
         for key, version in expect.items():
             self.assertEqual(stats.execution_profile(*key)[0], version)
             self.assertEqual(
                 stats.execution_profile(*key, stats.SELL_EXIT_OFF)[0], version)
 
-    def test_default_combo_versions_are_57_10_11(self):
-        """on 档换新编号（触发价口径）；t0_next / t0_ignore 成交价口径没变 → 编号不动。"""
+    def test_default_combo_versions_are_157_110_111(self):
+        """on 档 = 触发价 + ST 感知口径；t0_next / t0_ignore 只受 ST 口径影响。"""
         pair = (stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN)
-        self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON)[0], 57)
-        self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_NEXT)[0], 10)
-        self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_IGNORE)[0], 11)
+        self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON)[0], 157)
+        self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_NEXT)[0], 110)
+        self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_IGNORE)[0], 111)
 
-    def test_retired_on_versions_are_not_reused(self):
-        """旧 on 档编号（4 个买/卖组合 × (本身 + 3 个侧开关变体)）作废 → 不得复用。
-
-        作废的是 **on 档这一族**（成交价口径变了）；t0_next / t0_ignore 的编号不动。
-        """
+    def test_retired_versions_are_not_reused(self):
+        """旧口径的编号（5-96）**全部作废** → 新登记表里不得再出现。"""
         versions = {v[0] for v in stats.EXECUTION_PROFILES.values()}
-        retired = {9, 12, 15, 18,                      # 两侧都开的 on 档
-                   21, 24, 27, 30, 33, 36, 39, 42, 45, 48, 51, 54}  # 侧开关变体
-        for old in sorted(retired):
+        for old in range(5, 97):
             self.assertNotIn(old, versions, f"旧编号 {old} 不得复用")
-        # 仍应保留：off 5-8 与 t0_next / t0_ignore 的编号
-        for keep in (5, 6, 7, 8, 10, 11, 13, 14, 16, 17, 19, 20):
-            self.assertIn(keep, versions)
+        self.assertTrue(all(v >= 105 for v in versions))
 
     def test_side_switches_have_own_default_versions(self):
         pair = (stats.BUY_MODE_OPEN, stats.SELL_MODE_OPEN)
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON,
-                                                 True, False)[0], 69)
+                                                 True, False)[0], 169)
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON,
-                                                 False, True)[0], 72)
+                                                 False, True)[0], 172)
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_ON,
-                                                 False, False)[0], 75)
-        # off 档忽略侧开关，仍是旧版本
+                                                 False, False)[0], 175)
+        # off 档忽略侧开关，仍是 off 档的版本
         self.assertEqual(stats.execution_profile(*pair, stats.SELL_EXIT_OFF,
-                                                 False, False)[0], 5)
+                                                 False, False)[0], 105)
 
     def test_every_profile_has_unique_version_and_model(self):
         versions = [v[0] for v in stats.EXECUTION_PROFILES.values()]
@@ -399,7 +393,7 @@ class TestSellExitReport(unittest.TestCase):
             "take_profit_pct": 0.10, "stop_loss_pct": 0.10,
             "sell_exit_fill_price_source": "trigger",
             "stopped_out_cooldown": True}))
-        self.assertEqual(out["schema"], "backtest-report/9")
+        self.assertEqual(out["schema"], "backtest-report/10")
         self.assertEqual(out["sell_exit"]["hits"]["sold"], 1)
         self.assertTrue(out["scope"]["take_profit_enabled"])
         self.assertFalse(out["scope"]["stop_loss_enabled"])
