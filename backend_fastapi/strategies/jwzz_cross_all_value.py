@@ -13,19 +13,26 @@ position=1`，再加一道 **VALUE 门槛**：只有当日 JWZZ 值 <= `max_buy_
 `meta.value` 上的那个数。它不是新指标，也不重新取数——发单状态机直接读面板
 `panel.val`，与报告里 `buy_meta.value` 同源。
 
-threshold=-150 时上穿当日 value 必 > -150；设 `max_buy_value=-145` 即只买
-**刚过阈值、偏离还很小**（value 落在 (-150, -145]）的那批，过滤掉大幅跳空上穿。
+threshold=-150 时上穿当日 value 必 > -150；设 `max_buy_value=-140` 即只买
+**刚过阈值、偏离还很小**（value 落在 (-150, -140]）的那批，过滤掉大幅跳空上穿。
 
-## 默认值来自哪儿（重要：这是待验证假设，不是已确认 alpha）
+## 默认值来自哪儿（v2：-145 → -140）
 
-取自 `jwzz_cross_all_diag` 诊断报告（2026-12-17，27 笔已平仓新买入信号）
-的 post-hoc 归因：value 越低（越接近 -150）逐笔收益越好，Spearman ρ=-0.546。
-`value<=-145` 组 13 笔 / 均值 +10.97% / 胜率 69%，剔除贡献最大的单笔后
-仍 +5.51%，是几个候选门槛里样本最多、剔除头部后仍为正的一档。
+起点是 `jwzz_cross_all_diag` 诊断报告（2026-12-17）的 post-hoc 归因：value
+越低越接近 -150 越好（Spearman ρ=-0.546）。随后按 `docs/jwzz-dip.md` §10.4 完成
+验证并定档：
 
-⚠️ 单报告、27 笔已平仓样本、且高度依赖个别大牛票；`WIN` / `PEAKDEV` 同一批
-扫描里都不稳。这道门槛目前只是**可回测的假设**：要升级为结论，必须做
-同参复现 + 换池重复，并按约定看夏普 / 回撤 / 笔数而不是总收益。
+* **单变量稳健**：3 年默认池扫 `-150/-145/-140/-135`，`-145/-140/-135` 夏普全正，
+  `-140` 样本 92 笔（`-145` 仅 33）、夏普 0.758、剔前 5 后 +5.3%，最优。
+* **跨池稳健**：3 年 10 组随机子集 10/10 正夏普；6 年 10 组 × 两档同池配对，
+  `-140` 与 `-145` 都 10/10 正，但 `-140` **10 组全部胜过 `-145`**（夏普均值
+  1.002 vs 0.881、笔数 34.7 vs 23.1）。
+* 据此 v2 把默认从 `-145` bump 到 `-140`。
+
+⚠️ 仍未过闸：每组已平仓 28~42 笔（<300 少样本）、6 年成本占比偏高、
+日均持仓 20~40 只（§9.13 非可执行集中组合）。这是**跨池稳健的正面观察**，
+不是"已验证 alpha"，也不与 `jwzz_cross_all` 的数字混算。看夏普/回撤/笔数、
+不看总收益。
 
 ## 与同类策略的区别
 
@@ -63,26 +70,27 @@ from .core.jwzz_full import build_full_signals
     name="JWZZ抄底·VALUE门槛(全量)",
     category="趋势",
     description="JWZZ 上穿负阈值全量等权买入、下穿卖出；默认 cp10/thr−150/sm10，"
-                "并只买信号日 VALUE(JWZZ 值)≤−145 的刚上穿票。VALUE 门槛来自单次诊断 "
-                "post-hoc 归因，属待验证假设，需同参复现+换池确认，非已确认 alpha。",
+                "并只买信号日 VALUE(JWZZ 值)≤−140 的刚上穿票。VALUE 门槛经 3 年/6 年 "
+                "跨池重复验证方向稳健（跨池正面观察，非已验证 alpha；少样本、成本与"
+                "集中度仍未过闸）。v1 默认 −145 → v2 −140。",
     inputs=["close", "volume", "amount"],
     outputs="目标权重向量(组合占比) + 因子值(meta)",
     requires_pool=False,
-    version="1",
+    version="2",
     params=[
         ParamSpec("cost_period", "int", 10, min=2, max=250, label="成本EMA周期"),
         ParamSpec("threshold", "float", -150.0, min=-500.0, max=2000.0,
                   label="触发阈值(‰)"),
         ParamSpec("smooth_period", "int", 10, min=0, max=250, label="平滑周期"),
         ParamSpec("position", "float", 1.0, min=0.1, max=1.0, label="总仓位系数"),
-        ParamSpec("max_buy_value", "float", -145.0, min=-500.0, max=2000.0,
+        ParamSpec("max_buy_value", "float", -140.0, min=-500.0, max=2000.0,
                   label="买入VALUE上限(‰，仅刚上穿票可买；≤阈值等于不买)"),
     ],
 )
 def jwzz_cross_all_value(ctx, cost_period: int = 10,
                          threshold: float = -150.0, smooth_period: int = 10,
                          position: float = 1.0,
-                         max_buy_value: float = -145.0) -> list:
+                         max_buy_value: float = -140.0) -> list:
     codes = [str(c).strip() for c in (ctx.codes or []) if str(c).strip()]
     if not codes:
         return []
