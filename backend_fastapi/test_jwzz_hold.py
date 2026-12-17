@@ -29,6 +29,7 @@ from strategies.core import registry                       # noqa: E402
 from strategies import jwzz_hold as jwzz_hold_mod          # noqa: E402
 from strategies import jwzz_cross as jwzz_cross_mod        # noqa: E402
 from strategies import jwzz_cross_all as jwzz_cross_all_mod  # noqa: E402
+from strategies import jwzz_cross_all_value as jwzz_val_mod  # noqa: E402
 from formulas.jwzz import jwzz_panel                      # noqa: E402
 
 DATES = [
@@ -342,3 +343,60 @@ class TestJwzzCrossAllEvents(unittest.TestCase):
         rec = registry._validate_module("jwzz_cross_all", "jwzz_cross_all.py")
         self.assertEqual(rec.get("status"), "ok", rec.get("error"))
         self.assertEqual(base.REGISTRY["jwzz_cross_all"].version, "3")
+
+
+class TestJwzzCrossAllValue(unittest.TestCase):
+    """`jwzz_cross_all_value`：VALUE 门槛只挡买入，不挡卖出，也不破坏整组重发。"""
+
+    def test_value_gate_filters_buy_only(self):
+        # 成本线恒为 1.0（amount/volume 固定）；JWZZ=(close-1)*1000。
+        # threshold=-150 对应 close=0.85；smooth_period=0 时 value 即原始 JWZZ。
+        #   AAA 上穿后 value=-146（≤-145）→ 可买；22 日下穿 → 卖出不受门槛影响。
+        #   BBB 上穿后 value=-100（>-145）→ 被门槛挡掉，全程不持有。
+        #   CCC 15 日上穿 value=-148（≤-145）→ 可买，触发整组重发。
+        bars = {
+            "AAA": _df([0.80] * 12 + [0.854] * 10 + [0.80] * 8),
+            "BBB": _df([0.80] * 12 + [0.90] * 18),
+            "CCC": _df([0.80] * 15 + [0.852] * 15),
+        }
+        kw = dict(cost_period=10, threshold=-150.0, smooth_period=0,
+                  position=1.0, max_buy_value=-145.0)
+        days = _by_day(_run(jwzz_val_mod.jwzz_cross_all_value, bars, **kw))
+
+        # 12：AAA 刚上穿且 value 达标 → 全仓；BBB 跳空上穿 value=-100 → 不买
+        self.assertEqual(list(days[DATES[12]]), ["AAA"])
+        self.assertAlmostEqual(days[DATES[12]]["AAA"].weight, 1.0)
+        self.assertAlmostEqual(days[DATES[12]]["AAA"].meta["value"], -146.0, places=2)
+
+        # 15：CCC 达标上穿 → 整组重发两只、等权（门槛没有破坏 held 集合）
+        self.assertEqual(sorted(days[DATES[15]]), ["AAA", "CCC"])
+        self.assertAlmostEqual(days[DATES[15]]["AAA"].weight, 0.5)
+        self.assertAlmostEqual(days[DATES[15]]["CCC"].weight, 0.5)
+
+        # 22：AAA 下穿 → 显式 0（VALUE 门槛只管买，不管卖），CCC 移回全仓
+        self.assertEqual(sorted(days[DATES[22]]), ["AAA", "CCC"])
+        self.assertAlmostEqual(days[DATES[22]]["AAA"].weight, 0.0)
+        self.assertIn("下穿", days[DATES[22]]["AAA"].reason)
+        self.assertAlmostEqual(days[DATES[22]]["CCC"].weight, 1.0)
+
+        # BBB 全程没有信号（被门槛挡住）
+        self.assertFalse(any(s.code == "BBB" for ss in days.values() for s in ss.values()))
+
+    def test_gate_off_is_identical_to_base(self):
+        bars = {
+            "AAA": _df([1.0] * 12 + [1.1] * 18),
+            "BBB": _df([1.0] * 15 + [1.2] * 7 + [1.0] * 8),
+        }
+        base_kw = dict(cost_period=10, threshold=95.0, smooth_period=0, position=1.0)
+        base_sig = _run(jwzz_cross_all_mod.jwzz_cross_all, bars, **base_kw)
+        val_sig = _run(jwzz_val_mod.jwzz_cross_all_value, bars,
+                       **dict(base_kw, max_buy_value=2000.0))
+        # 门槛放到最大（up 掩码不掩掉任何上穿）→ 与无门槛版逐位一致
+        self.assertEqual(_by_day(base_sig), _by_day(val_sig))
+
+    def test_passes_registry_validation_and_version(self):
+        rec = registry._validate_module("jwzz_cross_all_value", "jwzz_cross_all_value.py")
+        self.assertEqual(rec.get("status"), "ok", rec.get("error"))
+        self.assertEqual(base.REGISTRY["jwzz_cross_all_value"].version, "1")
+        names = [p.name for p in base.REGISTRY["jwzz_cross_all_value"].params]
+        self.assertIn("max_buy_value", names)

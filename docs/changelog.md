@@ -4,6 +4,19 @@
 
 ## [未发布]
 
+### 新增
+
+- **新增 `jwzz_cross_all_value` 策略**（JWZZ 抄底全量等权 + 买入 VALUE 门槛）：
+  默认 `cp10 / threshold=-150 / smooth10 / position1`，只买信号日 JWZZ 值
+  （`panel.val`，与诊断 meta.value 同源）≤ −145 的刚上穿票，卖出仍按下穿；
+  门槛只作用于买入，不影响整组重发与卖出：在策略文件内把不达标的上穿事件从
+  面板 `up` 矩阵掩掉，再交给原封不动的 `build_full_signals`（共用内核零改动）。
+  默认值来自 2026-12-17 诊断报告
+  post-hoc 归因（27 笔已平仓信号，`value<=-145` 13 笔 / +10.97% / 胜率 69% /
+  剔除头部单笔后 +5.51%），**属待验证假设**，需同参复现 + 换池确认。
+  新增 `test_jwzz_hold.TestJwzzCrossAllValue` 覆盖门槛只挡买、不挡卖、整组重发、
+  关门槛与基线逐位一致、注册校验。
+
 ### 分析
 
 - **`jwzz_cross_all` 口径对照分析（`docs/jwzz-dip.md` §八）**：读 2026-12-14 落盘的
