@@ -98,6 +98,11 @@
   `jwzz_cross_all_diag`（`jwzz_cross_all` 的抄底诊断版：发单口径相同，默认
   `cp10 / threshold=-150 / smooth10 / position1`；**仅新买入信号**的 `buy_meta`
   写入信号日 `PEAKDEV / WIN / SCR` 与 `signal_date`，只供归因，不改目标权重）、
+  `jwzz_cross_all_value`（抄底全量等权 + **买入 VALUE 门槛**：v2 默认 `cp10 /
+  threshold=-150 / smooth10 / position1 / max_buy_value=-140`，只买信号日 JWZZ 值
+  ≤ −140 的刚上穿票，卖出仍看下穿。v1 为 −145；经 3 年 + 6 年跨池重复验证方向稳健、
+  `−140` 三处一致优于 `−145` 后定档。仍是**跨池稳健的正面观察，非已验证 alpha**，
+  少样本/成本/持仓集中度未过闸；口径与证据见 `docs/jwzz-dip.md` §十）、
   `jwzz_hold`（JWZZ 买入后持有到下穿，
   槽位制：最多 N 只、单票固定仓位、每日按 JWZZ 排名买前 k 只、槽位满则当天买不进）、
   `jwzz_htop`（JWZZ 强势区买入 / 下穿或破 HTOP 清仓：买入按 JWZZ 排名取前 N、
