@@ -62,8 +62,12 @@ GET  /api/strategies/universe/summary → 回测范围预览（基池/剔除后�
                                        **可注入只数**（= 实跑参与统计的只数）+ 口径说明）
                                        判定口径与字段含义详见 strategies/ARCHITECTURE.md「股票池层」
                                        ST/*ST 判定：**区间表** `state/st_intervals.json`（数据目录，
-                                        首次联网拉取落盘、季度自动刷新；按 `start_date <= 基准日 < end_date`
-                                        取当天状态，point-in-time，不用当前名单 → 无前视偏差）；
+                                        首次联网拉取落盘、季度自动刷新；point-in-time，不用当前名单 → 无前视偏差）：
+                                        ① 范围层按 `start_date <= 基准日 < end_date` 取基准日状态 →
+                                        已戴帽票整票剔除；② 成交层**当日视角逐日拦建仓**
+                                        （`stats.compute(st_exclude)`，中途戴帽日起不再买入；
+                                        已持有票按策略卖信号 + 当日 ST 幅度处理，不强制平仓）。
+                                        SPEC_VERSION `2026-12-18.a` 起生效，报告 `st_dynamic` 落拦截数；
                                        当前 `stock_meta` 名称快照**不参与判定、也不做交叉校验**（区间表为唯一口径）。
                                        ⚠️ 区间表取不到 / 区间数不足 → **HTTP 400
                                        + 可操作提示**（POST /api/strategies/st-intervals/refresh 重拉 /
@@ -319,7 +323,9 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                        ⚠️ 2026-12-16 涨跌停幅度改 point-in-time ST 口径
                                        → **全部模型换新编号 = 旧号 + 100**，旧编号
                                        （5-96）作废不复用 → **旧报告与新报告不可直接对比**；
-                                       报告 SCHEMA 从 /6 升到 /10 仅因字段集合增加。
+                                       报告 SCHEMA 从 /6 升到 /11 仅因字段集合增加
+                                       （/10→/11：新增 `st_dynamic` 当日视角 ST 拦截留痕；
+                                        ST 剔除口径语义 bump 到 SPEC_VERSION `2026-12-18.a`）。
 POST /api/strategies/recommend          → 启动「单日策略」异步任务（目标执行日 → 信号日
                                         由后端反推；date-context 给默认执行日 / 数据状态）
 GET  /api/strategies/recommend/result   → 三档 buy/sell/hold + 两张完整持仓表：

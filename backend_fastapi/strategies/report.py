@@ -61,7 +61,7 @@ import logutil
 
 logger = logutil.logger
 
-SCHEMA = "backtest-report/10"       # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日；6：显式资金+股数口径（per_stock/trades 字段语义与数值口径全变）；7：卖出止盈止损四档/双阈值/cooldown 占位/命中统计；8：止盈/止损独立启用开关与启用侧标记；9：强平成交价来源（触发价 vs sell_mode）；10：涨跌停幅度口径（point-in-time ST）
+SCHEMA = "backtest-report/11"       # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日；6：显式资金+股数口径（per_stock/trades 字段语义与数值口径全变）；7：卖出止盈止损四档/双阈值/cooldown 占位/命中统计；8：止盈/止损独立启用开关与启用侧标记；9：强平成交价来源（触发价 vs sell_mode）；10：涨跌停幅度口径（point-in-time ST）；11：当日视角 ST 动态剔除留痕（st_dynamic）
 # ⚠️ 报告 schema 与 `metrics.schema_version` 是**两条独立的轴**，别混：
 #   · `metrics.schema_version` = **绩效数字的计算口径**（equity_model / 成交价模型）。
 #     改了它 → 净值/夏普/回撤的数值变 → 旧报告的绩效数字不可与新报告对比，必须 bump。
@@ -204,6 +204,11 @@ def _summarize(report: dict) -> dict:
             (report.get("max_buy_price") or {}).get("skipped_builds")),
         "price_undecidable_passed": _num(
             (report.get("max_buy_price") or {}).get("undecidable_passed")),
+        # ---- 当日视角 ST 动态剔除（schema/11）----
+        # 启用与否必须进索引：两份报告收益不同，先看是不是同一套 ST 口径。
+        "st_dynamic": bool((report.get("st_dynamic") or {}).get("enabled")),
+        "st_skipped_builds": _num(
+            (report.get("st_dynamic") or {}).get("skipped_builds")),
         # ---- 卖出止盈止损（schema/7 新增，/8 补独立开关）----
         # 旧报告没有 sell_exit_mode → 等价于 off；没有侧开关则按当时行为补齐。
         "sell_exit_mode": _sell_mode,
@@ -368,6 +373,9 @@ def build_report(payload: dict) -> dict:
         # 买入价上限（schema/4 新增）：与异动过滤分开归因，答案同样是
         # 「这个上限拦掉了几笔、值多少目标权重」。
         "max_buy_price": payload.get("max_buy_price") or {},
+        # 当日视角 ST 动态剔除（schema/11 新增）：是否启用、拦下几笔建仓、
+        # 涉及多少目标权重。与范围层「基准日 ST 整票剔除」叠加成完整动态语义。
+        "st_dynamic": payload.get("st_dynamic") or {},
         # 卖出止盈止损（schema/7 新增，/8 补启用侧标记）：档位/阈值/开关/
         # cooldown 占位 + 命中统计。旧报告无此块 = off；非 off 档的绩效数字
         # 与 off 档不可直接对比。
