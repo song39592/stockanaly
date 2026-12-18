@@ -24,7 +24,7 @@ ST_IVS = {CODE: [{"start_date": "2024-01-10", "end_date": "",
                   "st_type": "st"}]}
 
 
-def _run(weights, st_exclude, st_intervals=ST_IVS):
+def _run(weights, st_exclude, st_intervals=ST_IVS, mode="block"):
     dates = [d for d, _ in ROWS]
     close = pd.Series([v for _, v in ROWS], index=dates)
     raw = pd.DataFrame({"open": [v for _, v in ROWS],
@@ -33,7 +33,8 @@ def _run(weights, st_exclude, st_intervals=ST_IVS):
                         "close": [v for _, v in ROWS]}, index=dates)
     pos = pd.Series([weights.get(d, 0.0) for d in dates], index=dates)
     return stats.compute({CODE: pos}, {CODE: close}, raw_by_code={CODE: raw},
-                         st_intervals=st_intervals, st_exclude=st_exclude)
+                         st_intervals=st_intervals, st_exclude=st_exclude,
+                         st_build_mode=mode)
 
 
 class TestStDynamicExclude(unittest.TestCase):
@@ -78,6 +79,23 @@ class TestStDynamicExclude(unittest.TestCase):
         sells = [t for t in res["trades"] if t.get("sell_date")]
         self.assertEqual(1, len(buys))
         self.assertEqual(1, len(sells))   # 持有票卖出不受 ST 建仓屏蔽影响
+
+    def test_half_mode_allows_buy_at_half_weight(self):
+        """实验档 half：戴帽日建仓不拦，但买入金额约为满仓的一半。"""
+        w = {"2024-01-10": 1.0}   # 01-11 执行，已戴帽
+        full = _run(w, st_exclude=False)          # 不限：满仓建仓
+        half = _run(w, st_exclude=True, mode="half")
+        f_buy = next(t for t in full["trades"] if t.get("buy_date"))
+        h_buy = next(t for t in half["trades"] if t.get("buy_date"))
+        self.assertAlmostEqual(f_buy["buy_notional"] / 2, h_buy["buy_notional"], delta=1)
+        self.assertEqual(0, half["st_dynamic"]["skipped_builds"])  # 未拦
+
+    def test_half_mode_default_block_unchanged(self):
+        """默认 block：未显式传 mode 时仍是完全拦截（生产的零改变保证）。"""
+        w = {"2024-01-10": 1.0}
+        res = _run(w, st_exclude=True)   # 不传 mode → 默认 block
+        self.assertEqual(1, res["st_dynamic"]["skipped_builds"])
+        self.assertEqual(0, len([t for t in res["trades"] if t.get("buy_date")]))
 
 
 if __name__ == "__main__":

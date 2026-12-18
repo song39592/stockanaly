@@ -634,6 +634,7 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             stopped_out_cooldown: bool = False,
             st_intervals: dict | None = None,
             st_exclude: bool = False,
+            st_build_mode: str = "block",
             ex_dividend_by_code: dict | None = None,
             drop_warn_ratio: float = 0.5) -> dict:
     """按目标权重序列 + 收盘价序列，统计组合净值、指标与逐笔明细。
@@ -1202,6 +1203,10 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
 
         tradable = px_bar[t]
         held = ledger.shares.astype(np.float64)
+        # 实验档 st_build_mode='half'：戴帽票建仓目标权重减半（仍可买、仓位砍半），
+        # 已持有票不动。默认 'block' 完全不缩放 → 生产行为零改变。
+        if st_exclude and st_build_mode == "half":
+            w_t = np.where(m_st[t] & (held <= 0), w_t * 0.5, w_t)
         # 目标股数：可成交且目标权重>0 → floor 到整手；可成交且目标权重=0 → 清仓；
         # 不可成交（停牌）→ 保持原股数（当日无法调仓）
         target = np.where(tradable, 0.0, held)
@@ -1248,7 +1253,8 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         blocked_price = m_price_cap[t] & want_buy & is_build
         blocked_trigger = m_trigger[t] & want_buy
         # 当日视角 ST/*ST：只拦建仓；已持有的票按策略卖信号 + 当日 ST 幅度正常处理。
-        blocked_st = m_st[t] & want_buy & is_build
+        # 'half' 实验档不拦（仓位已在 w_t 处减半）。
+        blocked_st = m_st[t] & want_buy & is_build if st_build_mode == "block" else np.zeros(C, dtype=bool)
 
         # ---- 4) 成交：默认档先卖后买（同一开盘价点 → 卖出所得当日可用）----
         # ⚠️ 收盘卖档：卖出在**收盘**、买入在**开盘** → 卖出所得当日收盘才到账，

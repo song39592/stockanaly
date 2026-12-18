@@ -223,6 +223,7 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                  stop_loss_pct: float = 0.10,
                  stopped_out_cooldown: bool = False,
                  scope_extra: dict | None = None,
+                 st_build_mode: str = "block",
                  progress=None) -> dict:
     """执行回测，返回标准化结果字典。异常由路由层转成错误响应。
 
@@ -385,6 +386,7 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                         st_intervals=st_intervals,
                         st_exclude=bool(set(scope_extra.get("exclude") or [])
                                         & {"st", "star_st"}),
+                        st_build_mode=st_build_mode,
                         ex_dividend_by_code=ex_dividend_by_code)
 
     trades: list[dict] = core.pop("trades", []) or []
@@ -536,6 +538,8 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
             "limit_st_aware": True,
             "limit_st_rule_date": "2026-07-06",
             "st_intervals_codes": len(st_intervals or {}),
+            # 戴帽票建仓处理档（block=拦/默认；half=半仓，实验档）
+            "st_build_mode": st_build_mode,
             # 卖出止盈止损：off = 旧口径（旧报告缺字段时按 off 处理）；
             # 阈值为归一化小数（0.10 = 10%），cooldown 仅占位、引擎未实现抑制。
             # 启用侧单独落盘：报告要能自证「这一侧真的参与判定」。
