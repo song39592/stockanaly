@@ -393,7 +393,9 @@ class TestSellExitReport(unittest.TestCase):
             "take_profit_pct": 0.10, "stop_loss_pct": 0.10,
             "sell_exit_fill_price_source": "trigger",
             "stopped_out_cooldown": True}))
-        self.assertEqual(out["schema"], "backtest-report/10")
+        self.assertEqual(out["schema"], "backtest-report/11")
+        # schema/11 新增：当日视角 ST 动态剔除留痕（payload 未给 → 空块，不抛错）
+        self.assertIn("st_dynamic", out)
         self.assertEqual(out["sell_exit"]["hits"]["sold"], 1)
         self.assertTrue(out["scope"]["take_profit_enabled"])
         self.assertFalse(out["scope"]["stop_loss_enabled"])

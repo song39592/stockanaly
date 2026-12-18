@@ -264,5 +264,4 @@
 - 报告：`stockanaly-data/backtests/backtest-jwzz_cross_all_asym-20261218-*.json`
   （52 份：11 份 3 年 VALUE 卖线扫描 + 14 份 6 年含换池 + 1 份 6 年全池复测 +
    11 份无门槛底座 A/B + 16 份随机等规模换池；报告时间号见 §五之一/§五之二/§六/§七）。
-- 扫描脚本：`backend_fastapi/_tmp_scan_asym.py`（临时，用户自行执行）；无门槛 A/B 与
-  随机换池的临时脚本已用毕删除，不留仓库。
+- 扫描脚本：无门槛 A/B 与随机换池的临时脚本均已用毕删除，不留仓库。

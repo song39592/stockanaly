@@ -111,7 +111,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 | 指标数值基准 | `indicators/_golden.json` | `test_indicators_golden.py` |
 | 回测范围口径（剔除规则 / 判定基准日 / 市值） | `strategies/core/universe.py` | `strategies_routes.py`（只调 `spec_from_request`） |
 | 退市事件 | `app/delist_events/` | `data.py`→`universe.py` |
-| ST/\*ST 生效区间（**point-in-time**） | `core/st_intervals.py`（判定）+ `state/st_intervals.json`（表） | `universe.st_type_at`→core；**唯一口径**，当前名单不参与判定；**涨跌停幅度按它逐日取**（主板风险警示股 2026-07-06 前 ±5%） |
+| ST/\*ST 生效区间（**point-in-time**） | `core/st_intervals.py`（判定）+ `state/st_intervals.json`（表） | `universe.st_type_at`→core；**唯一口径**，名单不参与判定；基准日整票剔 + 成交层**当日视角逐日拦建仓**（戴帽日起不买、已持有照卖）；幅度逐日取见 backend-conventions.md |
 | 数据库表结构 | `docs/database.md` | 建表代码在 `core/db.py` / `core/price_store.py` |
 | 用户本地设置 | `launcher/UserSettings.cs` | `launcher/StockPoolLauncher.cs` |
 | 语义色调色板 | `launcher/Palette.cs` | `launcher/KLineChart.cs` 等 |

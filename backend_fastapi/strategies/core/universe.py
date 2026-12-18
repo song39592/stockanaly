@@ -165,7 +165,12 @@ _cache: dict = {}             # key -> (codes, base_count, at, detail)
 # 2026-12-15：ST 区间表从应用端静态分发目录迁到数据目录 state/，改为联网拉取
 #   + 取到就落盘（启动预热 / 季度刷新 / 手动接口三条路径）；判定规则不变，
 #   但表的来源与新鲜度机制变了 → `st_interval_source` 落盘值随之改变，旧报告不可比。
-SPEC_VERSION = "2026-12-15.a"
+# 2026-12-18：ST/*ST 剔除从「只按基准日整票剔一次」改为「基准日整票剔 +
+#   持有期内当日视角逐日拦建仓」——中途戴帽的票从戴帽日起不再买入（已持有按策略
+#   卖信号 + 当日 ST 幅度处理，不强制平仓）。判定仍走同一份 core/st_intervals，
+#   无前视；实现在 strategies/core/stats.py::compute 的买入拦截（st_exclude）。
+#   口径语义变了 → bump，旧报告不可比。
+SPEC_VERSION = "2026-12-18.a"
 
 
 def spec_signature() -> str:
@@ -192,6 +197,7 @@ def spec_signature() -> str:
         "LISTING=exchange_listing_date",
         "DELIST=client_delist_events_v1",
         "ST=local_st_intervals_v1",
+        "ST_DYNAMIC_BUY_BLOCK=1",
     ])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 
@@ -311,7 +317,8 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
     判定口径（关键）：
       · 微盘股 → **区间起点**的总市值（point-in-time），不是「今天的市值」；
       · 新股/次新股 → 上市日距**区间起点**的天数；
-      · ST/*ST → **应用端生效区间表**按判定基准日取状态（point-in-time，不再前视）；
+      · ST/*ST → **应用端生效区间表**：基准日取状态整票剔 + 持有期逐日拦建仓
+        （point-in-time，不再前视；逐日部分在 stats.compute）；
       · 退市 → 退市事件表的 `delist_date ≤ 判定基准日` 才剔；中途才退市的票保留，
         不用未来信息把它区间内还在交易的行情提前删掉。
     """
@@ -360,7 +367,8 @@ def _apply_exclusions(base: list[str], spec: dict) -> tuple[list[str], dict[str,
         if feat in ex:
             _hit(feat, [c for c in base if _board_key(c) == feat])
 
-    # ST / *ST：**唯一口径 = 应用端生效区间表**，按判定基准日取当天状态。
+    # ST / *ST：**唯一口径 = 应用端生效区间表**。基准日已戴帽 → 整票剔除（本层）；
+    # 区间中途戴帽 → 池子保留，由成交层 stats.compute 逐日拦建仓（当日视角，无前视）。
     # 当前名称快照不参与本层判定、也不做交叉校验 —— 两份口径并存迟早漂移：
     # 快照滞后于摘帽日时，运行层无论放行还是 warning 都是在容忍坏数据。
     if ex & {"st", "star_st"}:
@@ -659,7 +667,7 @@ def scope_note(detail: dict) -> str:
     必须点明五件事：
       ① 每项剔除了多少只（否则读者不知道「勾了剔除」到底做了什么）；
       ② 判定基准日 = 区间起点（微盘按该日市值、新股/次新股按该日起算）；
-      ③ ST/*ST 按应用端生效区间表取基准日当天状态（point-in-time，不再用当前名单）；
+      ③ ST/*ST 按应用端生效区间表：基准日已戴帽整票剔、中途戴帽逐日拦建仓（当日视角）；
       ④ 数据限制：股本只有当前值（无历史股本）；上市日已接**交易所真实数据**，
          但不在交易所当前上市表的少数票（已退市等）走「库里最早日K」保守兜底；
       ⑤ **最终可注入多少只**（区间内行情不足的又扣掉多少只）—— 读者看到的
@@ -710,7 +718,9 @@ def scope_note(detail: dict) -> str:
                f"，{si.get('size') or 0} 段区间"]
         if si.get("generated_at"):
             seg.append(f"生成日 {si['generated_at']}")
-        seg.append("；按判定基准日取当日状态 → **唯一口径、不再含 ST 前视偏差**）")
+        seg.append("；基准日已戴帽的票整票剔除，区间中途戴帽的票从戴帽日起"
+                   "**逐日拦建仓**（已持有按策略卖信号 + 当日 ST 幅度处理，不强制平仓）"
+                   " → 当日视角、无前视）")
         parts.append("；".join(seg))
     if "delist" in ex:
         # 退市表只用于独立的「剔除退市」（ST 判定不依赖它）→ 来源/指纹只在这里写一次。

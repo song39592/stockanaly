@@ -381,9 +381,11 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                          stop_loss_enabled=stop_loss_enabled,
                          take_profit_pct=take_profit_pct,
                          stop_loss_pct=stop_loss_pct,
-                         stopped_out_cooldown=stopped_out_cooldown,
-                         st_intervals=st_intervals,
-                         ex_dividend_by_code=ex_dividend_by_code)
+                        stopped_out_cooldown=stopped_out_cooldown,
+                        st_intervals=st_intervals,
+                        st_exclude=bool(set(scope_extra.get("exclude") or [])
+                                        & {"st", "star_st"}),
+                        ex_dividend_by_code=ex_dividend_by_code)
 
     trades: list[dict] = core.pop("trades", []) or []
     flags: list[str] = core.pop("flags", []) or []
@@ -583,6 +585,8 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
         "abnormal": core.get("abnormal") or {},
         # 买入价上限命中统计（与异动/一字板分开归因）；未启用时 limit=None、计数全 0
         "max_buy_price": core.get("max_buy_price") or {},
+        # 当日视角 ST 动态剔除命中统计（范围层 exclude 含 st/star_st 时启用）。
+        "st_dynamic": core.get("st_dynamic") or {},
         # 卖出止盈止损命中统计（off 档计数全 0）；与 metrics / flags 同源。
         "sell_exit": core.get("sell_exit") or {},
         "data_errors": errors[:_MAX_DATA_ERRORS],

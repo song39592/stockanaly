@@ -6,6 +6,20 @@
 
 ### 新增
 
+- **ST/\*ST 剔除升级为「当日视角动态」（`SPEC_VERSION` 2026-12-15.a → 2026-12-18.a）**：
+  原口径只在基准日（区间起点）判一次 ST、整票剔除 → 区间中途戴帽的票仍可能在戴帽后
+  被买入（实测截面里 ST万邦/\*ST三房/ST信源等在 2026-04~05 戴帽后仍进持仓）。
+  新口径 = 范围层基准日整票剔（不变）+ **成交层当日视角逐日拦建仓**：
+  `stats.compute` 新增 `st_exclude`（由 `scope.exclude` 含 `st`/`star_st` 传入），
+  复用同一份 `core/st_intervals.st_day_types` 按组合交易日轴逐日判，戴帽日起不再建仓；
+  **已持有票不强制平仓**，仍按策略卖信号 + 当日 ST 幅度（±5%/±10%）成交。
+  判定无前视、无开关（勾了 `st` 即生效）。报告 schema /10 → /11 新增 `st_dynamic`
+  （enabled/skipped_builds/skipped_weight）与索引字段，`scope.note` 显式声明两段语义；
+  未启用时计数恒 0、与旧口径逐位一致。新增 `test_st_dynamic_exclude` 4 项覆盖
+  （默认关闭/戴帽后拦建仓/戴帽前正常建仓/持有票戴帽后仍可卖），全量单测通过。
+  ⚠️ 口径语义变更 → 新旧报告不可直接对比；`810011`/`810014` 的 `market_symbol`
+  前缀不一致是既存独立问题（估值模块新代码段缺口），本次未触及。
+
 - **新增 `jwzz_cross_all_asym` 策略（v1，上下穿阈值可分别调）**（JWZZ 抄底全量等权 +
   上穿 `buy_threshold` 买 / 下穿 `sell_threshold` 卖，两条线独立；默认均 −150 即对称退化）：
   两条穿越线都来自同一份 `formulas/jwzz.py`（同 bars/period/smooth，仅 threshold 不同），
