@@ -120,7 +120,8 @@ def vcp_state_at(df: pd.DataFrame, i: int, *,
                  vol_ma_period: int = 50,
                  min_advance_pct: float = 0.30,
                  ma_fast: int = 50, ma_mid: int = 150, ma_slow: int = 200,
-                 ma_slope_window: int = 20) -> VcpState:
+                 ma_slope_window: int = 20,
+                 year_window: int = 250) -> VcpState:
     """判断第 `i` 日（含）是否构成 VCP 放量突破买点。
 
     ⚠️ 只看 `df.iloc[:i+1]` 的信息：摆动点由 `find_pivots` 对该前缀因果确认，
@@ -153,7 +154,9 @@ def vcp_state_at(df: pd.DataFrame, i: int, *,
     if not np.isfinite(ms_prev) or ms <= ms_prev:
         st.reason = "ma200_flat"
         return st
-    year_low = low[max(0, i - 250):i + 1]
+    # `year_window` = 回溯窗口的**根数**（日线 250 ≈ 1 年；周线须由调用方换算，
+    # 否则 250 周 = 5 年，涨幅基准被拉到远古低点 → min_advance_pct 判定失真）。
+    year_low = low[max(0, i - int(year_window) + 1):i + 1]
     year_low = year_low[np.isfinite(year_low)]
     if year_low.size == 0 or year_low.min() <= 0:
         st.reason = "no_year_low"
