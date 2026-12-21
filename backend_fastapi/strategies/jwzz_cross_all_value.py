@@ -76,7 +76,7 @@ from .core.jwzz_full import build_full_signals
     inputs=["close", "volume", "amount"],
     outputs="目标权重向量(组合占比) + 因子值(meta)",
     requires_pool=False,
-    version="2",
+    version="3",
     params=[
         ParamSpec("cost_period", "int", 10, min=2, max=250, label="成本EMA周期"),
         ParamSpec("threshold", "float", -150.0, min=-500.0, max=2000.0,
@@ -104,4 +104,4 @@ def jwzz_cross_all_value(ctx, cost_period: int = 10,
     # VALUE 门槛只作用于新买入：把不达标的上穿事件从 up 矩阵里掩掉。
     # build_full_signals 只看 up/dn/bar/val（不读 bull），故卖出与整组重发不受影响。
     up = panel.up & (panel.val <= float(max_buy_value))
-    return build_full_signals(dc.replace(panel, up=up), position=position)
+    return build_full_signals(dc.replace(panel, up=up), position=position, ctx=ctx)

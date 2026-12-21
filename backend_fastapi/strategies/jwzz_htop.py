@@ -52,6 +52,7 @@ from formulas.peak import top_price_peak_price_series
 
 from .core.base import strategy, ParamSpec, Signal, checkpoint, Cancelled
 from .core import data
+from .core.st_filter import filter_buy_rows, st_buy_mask
 
 # HTOP 固定口径（与 indicators/chip_htop.py 参数默认值一致，不暴露为策略参数）
 _HTOP_FORMULA = "tri_decay"
@@ -111,7 +112,7 @@ def _htop_series(code: str, start: str | None, end: str | None,
         ParamSpec("M", "float", 0.05, min=0.01, max=0.2,
                    label="单股仓位 M(0.05=1/20)"),
     ],
-    version="2",
+    version="3",
 )
 def jwzz_htop(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 95.0,
               smooth_period: int = 0, top_n: int = 10,
@@ -186,6 +187,7 @@ def jwzz_htop(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 95.0,
     signals: list[Signal] = []
     held: set[str] = set()
     total_weight = 0.0
+    st_mask = st_buy_mask(ctx, days, cols)
 
     for t, day in enumerate(days):
         # ① 清仓事件：JWZZ 收盘下穿阈值 或 当日最低价下破 HTOP
@@ -210,6 +212,8 @@ def jwzz_htop(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 95.0,
         # ② 买入：强势区内按偏离度降序取**前 top_n**（只看这 N 名，不向后补位），
         #    对其中尚未持仓、有行情、HTOP 可判的票建仓。
         day_bull = np.flatnonzero(bull_m[:, t])
+        # ST 前置过滤：在 top_n 截断前去掉，下一名自然补位。
+        day_bull = filter_buy_rows(ctx, day_bull, st_mask, t, cols, held)
         if day_bull.size:
             order = day_bull[np.argsort(-val_m[day_bull, t], kind="stable")][:top_n]
             room = max(0, int(np.floor((1.0 - total_weight + 1e-9) / w)))

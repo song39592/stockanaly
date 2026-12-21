@@ -25,6 +25,7 @@ import pandas as pd
 import chipformulas as chip_formulas
 from formulas.peak import peak_band_series
 from .core.base import strategy, ParamSpec, Signal, checkpoint, Cancelled
+from .core.st_filter import filter_buy_codes, st_buy_mask
 
 
 def _gray_series(code: str, fetch_start, end, bins: int, band_pct: float = 20.0,
@@ -51,6 +52,7 @@ def _gray_series(code: str, fetch_start, end, bins: int, band_pct: float = 20.0,
 
 @strategy(
     id="gray_peak_top",
+    version="2",
     name="灰色峰簇占比(GRAYP) · 最大选股",
     category="筹码",
     description="每 N 个交易日在池内按 GRAYP（锁仓灰色峰簇占比 %）降序排名，取前 K 只等权持有，"
@@ -130,13 +132,16 @@ def gray_peak_top(ctx, top_n: int = 1, rebalance: int = 1, window: int = 0,
     dates = list(panel.index)
     signals: list[Signal] = []
     held: set[str] = set()              # ★ 自己维护持仓集合
+    st_mask = st_buy_mask(ctx, [str(d)[:10] for d in dates], list(panel.columns))
+    code_index = {str(c): i for i, c in enumerate(panel.columns)}
 
     for k in range(0, len(dates), rebalance):
         day = dates[k]
         row = panel.loc[day].dropna()
         if row.empty:
             continue
-        ranked = list(row.sort_values(ascending=False).index[:min(top_n, len(row))])
+        candidates = filter_buy_codes(ctx, row.index, st_mask, k, code_index, held)
+        ranked = list(row.loc[candidates].sort_values(ascending=False).index[:min(top_n, len(candidates))])
         picks = set(ranked)
         day_s = str(day)[:10]
 

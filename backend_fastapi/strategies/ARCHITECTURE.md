@@ -906,6 +906,21 @@ panel.bar    # C×T 当日是否有行情（停牌为 False → 不能占掉一�
 > ⚠️ **统一轴是各标的交易日的并集**：某票停牌的那天，若没有别的票在那天交易，
 > 那天就不在轴上 —— 单票场景下按位置断言会错位（要按日期定位，或补一只全勤票）。
 
+## 🆕 ST/*ST 买入候选前置过滤（`strategies/core/st_filter.py`）
+
+当回测范围勾选 `st` / `star_st` 且 `st_build_mode=block` 时，ST 动态剔除属于
+**选股口径**，不是成交失败：
+
+* 策略在生成目标权重、排名/截断**之前**调用 `st_buy_mask()` +
+  `filter_buy_rows()` / `filter_buy_codes()` 过滤买入候选；
+* 因此 ST 票不进成交表，也不生成 `build_failures`，排序策略由下一名自然补位；
+* 已持有票不因戴帽被前置过滤强制卖出；卖出仍按策略卖信号 + 当日 ST 幅度处理；
+* `st_build_mode=half` 是实验档，不做前置过滤，仍在成交层把戴帽票建仓减半；
+* 判定按**执行日**（信号日 t 的下一交易日）取 point-in-time ST 状态，唯一实现仍为
+  `core/st_intervals.st_day_types`；
+* 报告 `st_dynamic` 记录 `mode=prefilter` / `prefiltered_candidates` / `codes`，
+  与旧 `/11` 的成交层 `skipped_builds` 不可直接对比。
+
 ## 🆕 各策略的详细口径 → 看策略文件自身的 docstring
 
 **本文不复制每个策略的规则细节**：同一份口径写两处 = 改一处漏一处、

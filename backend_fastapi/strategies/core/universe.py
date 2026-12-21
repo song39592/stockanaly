@@ -165,12 +165,13 @@ _cache: dict = {}             # key -> (codes, base_count, at, detail)
 # 2026-12-15：ST 区间表从应用端静态分发目录迁到数据目录 state/，改为联网拉取
 #   + 取到就落盘（启动预热 / 季度刷新 / 手动接口三条路径）；判定规则不变，
 #   但表的来源与新鲜度机制变了 → `st_interval_source` 落盘值随之改变，旧报告不可比。
-# 2026-12-18：ST/*ST 剔除从「只按基准日整票剔一次」改为「基准日整票剔 +
-#   持有期内当日视角逐日拦建仓」——中途戴帽的票从戴帽日起不再买入（已持有按策略
-#   卖信号 + 当日 ST 幅度处理，不强制平仓）。判定仍走同一份 core/st_intervals，
-#   无前视；实现在 strategies/core/stats.py::compute 的买入拦截（st_exclude）。
+# 2026-12-18.a：ST/*ST 剔除从「只按基准日整票剔一次」改为「基准日整票剔 +
+#   持有期内当日视角逐日拦建仓」；实现在成交层，失败候选会进 build_failures。
+# 2026-12-18.b：ST 动态剔除改回**选股前置过滤**：在策略生成信号、排名/截断之前
+#   从买入候选里去掉；不生成成交失败行，排序策略自然补位。判定仍走同一份
+#   core/st_intervals，无前视；已持有票不强制平仓，涨跌停幅度仍逐日按 ST 取。
 #   口径语义变了 → bump，旧报告不可比。
-SPEC_VERSION = "2026-12-18.a"
+SPEC_VERSION = "2026-12-18.b"
 
 
 def spec_signature() -> str:
@@ -197,7 +198,7 @@ def spec_signature() -> str:
         "LISTING=exchange_listing_date",
         "DELIST=client_delist_events_v1",
         "ST=local_st_intervals_v1",
-        "ST_DYNAMIC_BUY_BLOCK=1",
+        "ST_DYNAMIC_PREFILTER=1",
     ])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
 

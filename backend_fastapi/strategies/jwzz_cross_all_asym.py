@@ -66,7 +66,7 @@ from .core.jwzz_full import build_full_signals
     inputs=["close", "volume", "amount"],
     outputs="目标权重向量(组合占比) + 因子值(meta)",
     requires_pool=False,
-    version="1",
+    version="2",
     params=[
         ParamSpec("cost_period", "int", 10, min=2, max=250, label="成本EMA周期"),
         ParamSpec("buy_threshold", "float", -150.0, min=-500.0, max=2000.0,
@@ -109,4 +109,4 @@ def jwzz_cross_all_asym(ctx, cost_period: int = 10,
 
     up = buy_panel.up & (buy_panel.val <= float(max_buy_value))   # VALUE 门槛只挡买入
     merged = dc.replace(buy_panel, up=up, dn=sell_panel.dn)
-    return build_full_signals(merged, position=position)
+    return build_full_signals(merged, position=position, ctx=ctx)

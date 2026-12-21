@@ -48,6 +48,7 @@ import numpy as np
 
 from .core.base import strategy, ParamSpec, Signal
 from .core import data
+from .core.st_filter import filter_buy_rows, st_buy_mask
 from formulas.jwzz import jwzz_panel
 
 # 本策略的成本 EMA 周期默认值：§五.8 生产口径复测（cp=5 夏普 5.351 vs cp=13 的 3.386，
@@ -59,7 +60,7 @@ DEFAULT_COST_PERIOD = 5
 
 @strategy(
     id="jwzz_cross",
-    version="4",
+    version="5",
     name="JWZZ 上穿/下穿",
     category="趋势",
     description="价量偏离度 JWZZ 上穿阈值（默认 95‰）视为进入强势状态并买入，"
@@ -110,9 +111,12 @@ def jwzz_cross(ctx, cost_period: int = DEFAULT_COST_PERIOD, threshold: float = 9
 
     signals: list[Signal] = []
     held: set[str] = set()                          # ★ 自己维护持仓集合
+    st_mask = st_buy_mask(ctx, day_index, cols)
 
     for t, day in enumerate(day_index):
         day_bull = np.flatnonzero(bull_m[:, t])
+        # ST 前置过滤：在排名/截断前去掉当日风险警示股，下一名自然补位。
+        day_bull = filter_buy_rows(ctx, day_bull, st_mask, t, cols, held)
         if day_bull.size:
             # 偏离度降序；同值保持列序（stable），保证结果可复现、不依赖 dict 顺序
             order = day_bull[np.argsort(-strength_m[day_bull, t], kind="stable")]

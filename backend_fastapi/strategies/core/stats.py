@@ -878,29 +878,31 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     #   m_abnormal   异动过滤 → 放弃**建仓**（策略主动）
     #   m_price_cap  买入价上限 → 放弃**建仓**（策略主动）
     #   m_trigger    涨停触发未命中 → 当日不买（诊断档）
-    #   m_st         当日视角 ST/*ST → 放弃**建仓**（范围剔除的动态部分）
+    # ST/*ST 买入剔除已前置到策略层（st_filter），成交层不再拦、也不留失败行。
     m_buy_phys = np.zeros((T, C), dtype=bool)
     m_sell_phys = np.zeros((T, C), dtype=bool)
     m_cancel = np.zeros((T, C), dtype=bool)
-    m_st = np.zeros((T, C), dtype=bool)
     m_abnormal = np.zeros((T, C), dtype=bool)
     m_abnormal_undet = np.zeros((T, C), dtype=bool)
     m_price_cap = np.zeros((T, C), dtype=bool)
     m_price_undet = np.zeros((T, C), dtype=bool)
     m_trigger = np.zeros((T, C), dtype=bool)
+    # 半仓实验档专用掩码：只有 st_build_mode='half' 才需要「当日戴帽 → 建仓减半」。
+    # 'block' 档的 ST 买入剔除已经前置到策略层，成交层不再建这个掩码、也不留失败行。
+    m_st = np.zeros((T, C), dtype=bool)
+    if st_exclude and st_build_mode == "half":
+        for j, code in enumerate(codes):
+            st_type_row = _st_day_types((st_intervals or {}).get(code), common)
+            m_st[:, j] = np.asarray(
+                [_is_risk_warning(t) for t in st_type_row], dtype=bool)
     # 价格降级与缺数留痕（**绝不静默造价**）
     open_fallback_points = 0     # 有 bar 但缺开盘价 → 当日不可交易的次数
     trigger_fallback_points = 0  # 涨停触发档：触发了但拿不到涨停价 → 当日不买
     no_raw_codes: set[str] = set()   # 有目标权重却拿不到 raw 价 → 目标无法执行
 
     for j, code in enumerate(codes):
-        # 当日视角 ST/*ST 掩码：与涨跌停幅度同源（core/st_intervals.st_day_types），
-        # 按组合交易日轴 common 逐日判。只用于拦「建仓」，已持有票不受影响
-        # （戴帽期间仍按当日 ST 幅度算涨跌停，见下方 thr_row）。
-        if st_exclude:
-            st_type_row = _st_day_types((st_intervals or {}).get(code), common)
-            m_st[:, j] = np.asarray(
-                [_is_risk_warning(t) for t in st_type_row], dtype=bool)
+        # 戴帽票当日涨跌停幅度仍按 point-in-time 逐日取（thr_row 在下方案件里）；
+        # 买入资格已在策略层前置过滤，这里不再做 block 拦截。
         raw = (raw_by_code or {}).get(code)
         has_raw = raw is not None and "close" in getattr(raw, "columns", [])
         if not has_raw:
@@ -1061,8 +1063,6 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
     n_sell_deferred = 0      # 一字跌停 → 卖不出（延后到能卖那天）
     n_buy_canceled = 0       # 「涨停开盘应对」撤单 → 放弃建仓（策略主动）
     canceled_weight = 0.0    # 被撤单的建仓涉及的目标权重合计
-    n_st_skipped = 0         # 当日视角 ST/*ST → 放弃建仓（范围剔除的动态部分）
-    st_skipped_weight = 0.0
     n_abnormal_skipped = 0   # 异动过滤命中 → 放弃建仓（策略主动）
     abnormal_weight = 0.0
     n_abnormal_undecidable = 0   # 异动判不出来（valid=False）而默认放行的次数
@@ -1252,9 +1252,6 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         blocked_abnormal = m_abnormal[t] & want_buy & is_build
         blocked_price = m_price_cap[t] & want_buy & is_build
         blocked_trigger = m_trigger[t] & want_buy
-        # 当日视角 ST/*ST：只拦建仓；已持有的票按策略卖信号 + 当日 ST 幅度正常处理。
-        # 'half' 实验档不拦（仓位已在 w_t 处减半）。
-        blocked_st = m_st[t] & want_buy & is_build if st_build_mode == "block" else np.zeros(C, dtype=bool)
 
         # ---- 4) 成交：默认档先卖后买（同一开盘价点 → 卖出所得当日可用）----
         # ⚠️ 收盘卖档：卖出在**收盘**、买入在**开盘** → 卖出所得当日收盘才到账，
@@ -1320,8 +1317,7 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
             nonlocal buy_gross, cost_total
             gross = 0.0
             idx = np.flatnonzero(want_buy & ~blocked_buy_phys & ~blocked_cancel
-                                 & ~blocked_abnormal & ~blocked_price & ~blocked_trigger
-                                 & ~blocked_st)
+                                 & ~blocked_abnormal & ~blocked_price & ~blocked_trigger)
             if not idx.size:
                 return gross
             want = buy_sh[idx]
@@ -1377,14 +1373,6 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
                 "code": codes[j], "date": common[t],
                 "signal_date": common[t - 1] if t > 0 else "",
                 "reason": "limit_open_cancel", "weight": float(w_t[j])})
-        for j in np.flatnonzero(blocked_st):
-            j = int(j)
-            n_st_skipped += 1
-            st_skipped_weight += float(w_t[j])
-            blocked_builds.append({
-                "code": codes[j], "date": common[t],
-                "signal_date": common[t - 1] if t > 0 else "",
-                "reason": "st_risk_warning", "weight": float(w_t[j])})
         for j in np.flatnonzero(blocked_abnormal):
             j = int(j)
             n_abnormal_skipped += 1
@@ -1877,14 +1865,6 @@ def compute(positions_by_code: dict, close_by_code: dict, *,
         "limit_open": {"policy": limit_open_policy,
                        "canceled_builds": n_buy_canceled,
                        "canceled_weight": round(float(canceled_weight), 6)},
-        # 当日视角 ST/*ST 动态剔除（范围层 exclude 含 st/star_st 时生效）：
-        # 只拦建仓，已持有票仍按策略卖信号 + 当日 ST 幅度处理。
-        # 与范围层「基准日 ST 整票剔除」叠加 = 完整动态语义；未启用时计数恒 0。
-        "st_dynamic": {
-            "enabled": bool(st_exclude),
-            "skipped_builds": n_st_skipped,
-            "skipped_weight": round(float(st_skipped_weight), 6),
-        },
         # 买入时异动过滤：与一字板（物理约束）/ 撤单（主动放弃）**分开归因**。
         # skipped = 拦下的建仓次数；undecidable = 判不出来（valid=False）而默认放行的次数；
         # active_dates = 过滤真正生效的交易日（报告显式声明「规则从哪天开始」）。

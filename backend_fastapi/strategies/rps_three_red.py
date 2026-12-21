@@ -41,6 +41,7 @@ from __future__ import annotations
 import math
 
 from .core.base import strategy, ParamSpec, Signal, checkpoint
+from .core.st_filter import filter_buy_codes, st_buy_mask
 from .core import data
 
 _PERIODS = (50, 120, 250)
@@ -63,7 +64,7 @@ _KEYS = ("rps50", "rps120", "rps250")
         ParamSpec("M", "float", 0.05, min=0.01, max=0.2,
                   label="单股仓位M(0.05=1/20)"),
     ],
-    version="1",
+    version="2",
 )
 def rps_three_red(ctx, rps_threshold: int = 90, top_n: int = 10,
                   M: float = 0.05) -> list:
@@ -95,8 +96,10 @@ def rps_three_red(ctx, rps_threshold: int = 90, top_n: int = 10,
     signals: list[Signal] = []
     held: set[str] = set()
     last_vals: dict[str, dict] = {}
+    st_mask = st_buy_mask(ctx, dates, universe)
+    code_index = {str(c): i for i, c in enumerate(universe)}
 
-    for day in dates:
+    for i, day in enumerate(dates):
         checkpoint()
         row = pool.get(day, {})
 
@@ -121,8 +124,10 @@ def rps_three_red(ctx, rps_threshold: int = 90, top_n: int = 10,
                 "avg_rps": round((r50 + r120 + r250) / 3.0, 2),
             }
 
+        candidate_codes = filter_buy_codes(ctx, candidates.keys(), st_mask, i,
+                                           code_index, held)
         ordered = sorted(
-            candidates,
+            candidate_codes,
             key=lambda c: (-candidates[c]["min_rps"], -candidates[c]["avg_rps"], c),
         )
         rank_map = {c: i + 1 for i, c in enumerate(ordered)}

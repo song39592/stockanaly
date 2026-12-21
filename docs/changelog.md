@@ -4,6 +4,19 @@
 
 ## [未发布]
 
+### 口径修正
+
+- **ST/\*ST 动态剔除改为策略层前置过滤**（`SPEC_VERSION` 2026-12-18.a → 2026-12-18.b，
+  报告 schema `/11` → `/12`）：原 `/11` 在成交层拦建仓，被拦的 ST 票会进
+  `build_failures`（成交表显示「买不进」），排序策略也不会补位。现改为在策略生成信号、
+  排名/截断之前从**新买入候选**里过滤：ST 票不进成交表/失败表，排名策略由下一名补位；
+  已持有票不因戴帽被前置过滤强制卖出，仍按卖信号 + 当日 ST 幅度处理。
+  统一入口 `strategies/core/st_filter.py`，所有涉及买入候选的策略已接入并 bump 版本；
+  `st_dynamic` 字段改为 `mode=prefilter / prefiltered_candidates / codes`。
+  `st_build_mode=half` 实验档不前置过滤，继续在成交层减半。`test_st_dynamic_exclude`
+  改为前置过滤契约（含“已持有票保留”），全量单测与插件注册通过。
+  ⚠️ `/11` 旧报告是成交层拦截，与 `/12` 新报告不可直接对比。
+
 ### 新增
 
 - **`macd_divergence` V1 → V2（已实现未回测）**：按用户要求加两项并 bump version：

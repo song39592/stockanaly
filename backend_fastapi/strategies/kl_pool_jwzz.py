@@ -90,6 +90,7 @@ from formulas.kl import kl_series
 
 from .core import data
 from .core.base import ParamSpec, Signal, checkpoint, strategy
+from .core.st_filter import filter_buy_codes, st_buy_mask
 
 # 筹码矩阵的预热天数：筹码分布要靠一段历史形成，起步就用「一天」会退化成尖刺
 KL_WARMUP_DAYS = 250
@@ -97,6 +98,7 @@ KL_WARMUP_DAYS = 250
 
 @strategy(
     id="kl_pool_jwzz",
+    version="2",
     name="KL入池 · JWZZ买卖",
     category="筹码",
     description="筹码博弈 KL 上穿阈值入池并记录入池价；池内票 JWZZ 上穿阈值买入、"
@@ -229,7 +231,8 @@ def kl_pool_jwzz(ctx, kl_threshold: float = 80.0, exit_ratio: float = 1.5,
         return []
 
     return _simulate(day_index, per_code, kl_thr=kl_thr, exit_ratio=ex_ratio,
-                     jwzz_threshold=jw_thr, buy_weight=bw, position_cap=cap)
+                     jwzz_threshold=jw_thr, buy_weight=bw, position_cap=cap,
+                     ctx=ctx)
 
 
 def _ffill(arr: np.ndarray) -> np.ndarray:
@@ -282,7 +285,7 @@ def _round(value, nd: int = 4):
 
 def _simulate(day_index: list[str], per_code: dict[str, dict],
               kl_thr: float, exit_ratio: float, jwzz_threshold: float,
-              buy_weight: float, position_cap: float) -> list[Signal]:
+              buy_weight: float, position_cap: float, ctx=None) -> list[Signal]:
     """逐日推演：池子状态 + 目标权重 → 完整目标组合的信号列表。
 
     `per_code[code]` = {"kl": arr, "jwzz": arr, "close": arr}，
@@ -291,6 +294,9 @@ def _simulate(day_index: list[str], per_code: dict[str, dict],
     pool: dict[str, float] = {}          # code → 入池价
     held: dict[str, float] = {}          # code → 目标权重
     signals: list[Signal] = []
+    st_codes = list(per_code.keys())
+    st_mask = st_buy_mask(ctx, day_index, st_codes) if ctx is not None else None
+    st_index = {str(c): i for i, c in enumerate(st_codes)}
 
     # 事件表：day → [code]，避免逐日扫全池（全市场下那是 T×C 次 Python 循环）
     kl_up_by_day: dict[str, list[str]] = {}
@@ -331,6 +337,9 @@ def _simulate(day_index: list[str], per_code: dict[str, dict],
         # ③ 买入：池内 + JWZZ 上穿（已持仓的再上穿 → 权重不变，无需动作）
         cands = [c for c in jw_up_by_day.get(day, [])
                  if c in pool and c not in held]
+        # ST 前置过滤：只看新买入候选，已持有票不因戴帽被强卖。
+        if st_mask is not None:
+            cands = filter_buy_codes(ctx, cands, st_mask, ti, st_index, set(held))
         if cands:
             used = sum(held.values())
             avail = position_cap - used

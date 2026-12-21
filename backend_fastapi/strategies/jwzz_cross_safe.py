@@ -57,6 +57,7 @@ import numpy as np
 
 from .core.base import strategy, ParamSpec, Signal
 from .core import data
+from .core.st_filter import filter_buy_rows, st_buy_mask
 from core.limit_price import broken_limit_up_panel
 from formulas.jwzz import DEFAULT_PERIOD, jwzz_panel
 
@@ -72,7 +73,7 @@ from formulas.jwzz import DEFAULT_PERIOD, jwzz_panel
     inputs=["close", "volume", "amount"],
     outputs="目标权重向量(组合占比) + 因子值(meta)",
     requires_pool=False,
-    version="2",
+    version="3",
     params=[
         ParamSpec("cost_period", "int", DEFAULT_PERIOD, min=2, max=250,
                    label="成本EMA周期"),
@@ -129,8 +130,11 @@ def jwzz_cross_safe(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 9
     else:
         broken_m = None
 
+    st_mask = st_buy_mask(ctx, day_index, cols)
     for t, day in enumerate(day_index):
         day_bull = np.flatnonzero(bull_m[:, t])
+        # ST 前置过滤：在排名/截断前去掉，下一名自然补位。
+        day_bull = filter_buy_rows(ctx, day_bull, st_mask, t, cols, held)
         skipped_broken = 0
         picks: set[str] = set()
         slots = 0                                  # 名额数（权重分母）

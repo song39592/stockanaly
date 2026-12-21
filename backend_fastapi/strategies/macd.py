@@ -33,11 +33,13 @@ import numpy as np
 
 from .core.base import strategy, ParamSpec, Signal
 from .core import data
+from .core.st_filter import filter_buy_rows, st_buy_mask
 from formulas.macd import macd_series
 
 
 @strategy(
     id="macd",
+    version="2",
     name="MACD 金叉/死叉",
     category="趋势",
     description="DIF 上穿 DEA（金叉）视为进入多头状态、下穿（死叉）退出；"
@@ -117,9 +119,12 @@ def macd(ctx, fast: int = 12, slow: int = 26, signal: int = 9,
 
     signals: list[Signal] = []
     held: set[str] = set()                          # ★ 自己维护持仓集合
+    st_mask = st_buy_mask(ctx, day_index, cols)
 
     for t, day in enumerate(day_index):
         day_bull = np.flatnonzero(bull_m[:, t])
+        # ST 前置过滤：在排名/截断前去掉，下一名自然补位。
+        day_bull = filter_buy_rows(ctx, day_bull, st_mask, t, cols, held)
         if day_bull.size == 0:
             continue
         # 强度降序；同强度保持列序（stable），保证结果可复现、不依赖 dict 顺序

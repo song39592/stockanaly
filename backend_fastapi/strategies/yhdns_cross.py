@@ -47,11 +47,12 @@ from __future__ import annotations
 
 from .core import data
 from .core.base import ParamSpec, Signal, checkpoint, strategy
+from .core.st_filter import filter_buy_codes, st_buy_mask
 
 
 @strategy(
     id="yhdns_cross",
-    version="1",
+    version="2",
     name="YHDNS上下穿",
     category="筹码",
     description="YHDNS 有效动能慢上穿阈值买入、下穿阈值（迟滞）卖出；"
@@ -115,8 +116,11 @@ def yhdns_cross(ctx, upper_threshold: float = 60.0, lower_threshold: float = 40.
     held: set[str] = set()        # 实际目标组合（强势 + 前 N）
     last: dict[str, float] = {}   # 上一**有效**值（停牌日不更新）
     signals: list[Signal] = []
+    st_codes = sorted(panel.keys())
+    st_mask = st_buy_mask(ctx, days, st_codes)
+    st_index = {str(c): i for i, c in enumerate(st_codes)}
 
-    for day in days:
+    for i, day in enumerate(days):
         checkpoint()
         value_of: dict[str, float] = {}
         for code, s in panel.items():
@@ -142,10 +146,9 @@ def yhdns_cross(ctx, upper_threshold: float = 60.0, lower_threshold: float = 40.
 
         if not value_of:
             continue
-        order = sorted(
-            (c for c in active if c in value_of),
-            key=lambda c: (-value_of[c], c),
-        )
+        candidates = filter_buy_codes(ctx, (c for c in active if c in value_of),
+                                      st_mask, i, st_index, held)
+        order = sorted(candidates, key=lambda c: (-value_of[c], c))
         selected = order if top_n == 0 else order[:top_n]
         picks = set(selected)
         if picks == held:

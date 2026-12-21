@@ -85,6 +85,12 @@ class StrategyContext:
     end: str | None = None
     adjust: str = "hfq"       # 复权口径
     frequency: str = "day"
+    # ST 前置过滤：范围勾选 st/star_st 且 st_build_mode=block 时启用。
+    # `st_prefilter` 是回测层传入的可变统计容器，策略过滤候选时累加，报告落盘。
+    st_intervals: dict | None = None
+    st_exclude: bool = False
+    st_build_mode: str = "block"
+    st_prefilter: dict = dc.field(default_factory=dict)
 
 
 # ⚠️ 暂停/继续/停止的实现（RunControl / Cancelled / checkpoint / install_control …）

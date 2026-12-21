@@ -57,6 +57,7 @@ import pandas as pd
 
 from .core.base import strategy, ParamSpec, Signal
 from .core import data
+from .core.st_filter import filter_buy_rows, st_buy_mask
 from formulas.jwzz import DEFAULT_PERIOD, jwzz_panel
 from formulas import market
 
@@ -75,7 +76,7 @@ MARKET_SOURCES = ("sh000001", "sh000300", "sh000852", "sh000985", "pool")
     inputs=["close", "volume", "amount"],
     outputs="目标权重向量(组合占比) + 因子值(meta)",
     requires_pool=False,
-    version="2",
+    version="3",
     params=[
         ParamSpec("cost_period", "int", DEFAULT_PERIOD, min=2, max=250,
                    label="成本EMA周期"),
@@ -133,6 +134,7 @@ def jwzz_cross_timing(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float =
     held: set[str] = set()                          # ★ 自己维护持仓集合
     last_pos = -1.0                                 # 上一期目标总仓位（-1 = 从未设过）
     last_n = -1
+    st_mask = st_buy_mask(ctx, day_index, cols)
 
     for t, day in enumerate(day_index):
         # 判不出来的预热期（窗口不足 / 数据缺失）→ **退回基线行为**（按「向上」处理），
@@ -142,6 +144,8 @@ def jwzz_cross_timing(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float =
         tgt_n = up_n if is_up else (down_n if down_n > 0 else up_n)
 
         day_bull = np.flatnonzero(bull_m[:, t])
+        # ST 前置过滤：在排名/截断前去掉，下一名自然补位。
+        day_bull = filter_buy_rows(ctx, day_bull, st_mask, t, cols, held)
         if day_bull.size:
             # 偏离度降序；同值保持列序（stable），保证结果可复现、不依赖 dict 顺序
             order = day_bull[np.argsort(-strength_m[day_bull, t], kind="stable")]

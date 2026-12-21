@@ -58,6 +58,7 @@ import numpy as np
 
 from .core.base import strategy, ParamSpec, Signal
 from .core import data
+from .core.st_filter import filter_buy_rows, st_buy_mask
 from formulas.jwzz import DEFAULT_PERIOD, jwzz_panel
 
 
@@ -72,7 +73,7 @@ from formulas.jwzz import DEFAULT_PERIOD, jwzz_panel
     outputs="目标权重向量(组合占比) + 因子值(meta)",
     requires_pool=False,
     # v2：单票仓位改为「1/槽位数」（不满槽位留现金），移除了 v1 的 position_each 参数
-    version="3",
+    version="4",
     params=[
         ParamSpec("cost_period", "int", DEFAULT_PERIOD, min=2, max=250,
                    label="成本EMA周期"),
@@ -120,6 +121,7 @@ def jwzz_hold(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 95.0,
 
     signals: list[Signal] = []
     held: set[str] = set()       # ★ 策略视角的当前持仓（昨日结束时的集合）
+    st_mask = st_buy_mask(ctx, days, cols)
 
     for t, day in enumerate(days):
         # ---- 1) 卖出：当日下穿阈值的持仓票 ----
@@ -133,7 +135,9 @@ def jwzz_hold(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 95.0,
         # ---- 3) 买入候选：当日强势 + 当日有行情 + 昨日未持有；JWZZ 降序 ----
         cand_rows = [i for i in np.flatnonzero(bull_m[:, t])
                      if bar_m[i, t] and cols[i] not in held]
-        cand_rows.sort(key=lambda i: -float(val_m[i, t]))
+        # ST 前置过滤：在槽位/每日买入数截断前去掉，下一名自然补位。
+        cand_rows = filter_buy_rows(ctx, cand_rows, st_mask, t, cols, held)
+        cand_rows = sorted(cand_rows, key=lambda i: -float(val_m[i, t]))
         take = max(0, min(free, n_buy, len(cand_rows)))
         to_buy = [cols[i] for i in cand_rows[:take]]
         blocked = len(cand_rows) - len(to_buy)     # 因槽位满/每日限额被挡下的候选数
