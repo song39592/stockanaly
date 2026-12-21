@@ -23,6 +23,9 @@
 改成两个矩阵：bool 4MB + float32 16MB，差 60 倍。
 
 `position` 决定总仓位（Σweight = position），现金 = 1 − position。
+
+⚠️ DIF/DEA/柱的计算已下沉到 `formulas/macd.py`，与副图指标 `MACD` 共用同一份内核；
+本文件不再自己写 EMA，避免「同一口径两份实现」悄悄漂移（副图一条线、选股另一条线）。
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ import numpy as np
 
 from .core.base import strategy, ParamSpec, Signal
 from .core import data
+from formulas.macd import macd_series
 
 
 @strategy(
@@ -82,10 +86,7 @@ def macd(ctx, fast: int = 12, slow: int = 26, signal: int = 9,
         close = df["close"].astype(float)
         if len(close) < need:
             continue
-        ema_f = close.ewm(span=fast, adjust=False).mean()
-        ema_s = close.ewm(span=slow, adjust=False).mean()
-        dif = ema_f - ema_s
-        dea = dif.ewm(span=sig, adjust=False).mean()
+        dif, dea, _hist = macd_series(close, fast, slow, sig)
 
         idx = np.fromiter((day_pos[str(d)[:10]] for d in close.index),
                           dtype=np.int64, count=len(close))
