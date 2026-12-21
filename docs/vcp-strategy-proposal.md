@@ -1,13 +1,13 @@
-# VCP（波动收缩形态）策略实现方案（待确认，未实现）
+# VCP（波动收缩形态）策略实现方案
 
-> 状态：**方案稿**，用户 2026-12-21 选择「先出方案再写」「净利润断层先不做」。
+> 状态：**已实现至 V4**（日/周/月判定周期可选）；回测报告分析见 `docs/vcp-report.md`。
+> 用户 2026-12-21 选择「先出方案再写」「净利润断层先不做」。
 > 参考：`https://www.xueqiu.com/7540182418/356967050`（米勒维尼《股票魔法师》VCP 科普）。
 > 该文只给定性描述、无数值阈值 → 本方案把定性条件翻译成**可编码、可回测**的口径，
 > 参数默认值是本方案的**提议值**，不是已验证结论，实现后须按 `data-analysis.md`
 > 做同参复现 + 换池配对才能谈有效性。
 > 纪律：三档措辞见 `.codebuddy/rules/report-analysis.md`；分层见 `engineering-standards.md`。
-> ⚠️ `scripts/check-docs.ps1` 会把本文件 §四列出的 3 个**待建文件**报为 WARN（路径尚未
-> 创建），这是方案稿的预期行为、退出码仍为 0；实现落地后 WARN 自动消失。
+> §四列出的文件均已落地；`scripts/check-docs.ps1` 退出码应为 0。
 
 ## 一、范围界定
 
@@ -104,9 +104,10 @@
 | 文件 | 动作 | 依据 |
 |---|---|---|
 | `backend_fastapi/formulas/vcp.py` | 新建：纯计算内核（zigzag 摆动 / 回调收敛 / 量能萎缩 / 突破判定），Series/ndarray 进出、无副作用 | 分层纪律：共用纯计算放中立包；若确认只有一个策略消费，也可先写在策略文件内，出现第二处再下沉（不提前过度抽象） |
-| `backend_fastapi/strategies/vcp_breakout.py` | 新建：文件名即 id，当前 `@strategy(version="3")`（V1→V2→V3 历经持有逻辑修复、卖出顺序调整，均 bump）；`inputs=["high","low","close","volume"]`；取数走 `data.load_bars`；横截面 top_n + 整组重发 | 策略契约（`ARCHITECTURE.md:287-325`）、样板 `rps_score.py` |
+| `backend_fastapi/strategies/vcp_breakout.py` | 新建：文件名即 id，当前 `@strategy(version="4")`（V1→V2→V3→V4 历经持有逻辑修复、卖出顺序调整、判定周期可选，均 bump）；`inputs=["high","low","close","volume"]`；取数走 `data.load_bars`；横截面 top_n + 整组重发 | 策略契约（`ARCHITECTURE.md:287-325`）、样板 `rps_score.py` |
 | `backend_fastapi/test_vcp.py`（或并入现有策略测试） | 新建：形态判定单测（构造已知收敛/不收敛序列、量能萎缩/未萎缩、放量突破/缩量假突破）+ 策略注册 + 全量重发 + `weight≥0`/`Σw≤1` 校验 | 插件注册 7 项校验（`registry.py:98-207`） |
-| `docs/vcp-strategy-proposal.md` | 本文件，实现后改成「已实现」并指向回测结论文档 | `docs-sync.md` |
+| `docs/vcp-strategy-proposal.md` | 本文件：方案 + V1→V4 改动取证 | `docs-sync.md` |
+| `docs/vcp-report.md` | 回测报告分析（7 份，重点 V4 周/月档） | `docs-sync.md` |
 
 不改动：`core/`、其它策略、`indicators/`（V1 不做副图指标 → 无需跑 golden）、数据库表。
 
