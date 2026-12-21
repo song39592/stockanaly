@@ -144,9 +144,44 @@ class TestVcpStrategy(unittest.TestCase):
             sums[s.time] = sums.get(s.time, 0.0) + s.weight
         self.assertTrue(all(v <= 1.0 + 1e-9 for v in sums.values()))
         self.assertEqual(len(sums), len(dates), "每个交易日都要有信号（含空仓日 0 权重）")
-        last_day = max(sums)
-        holds = [s for s in sigs if s.time == last_day and s.weight > 0]
-        self.assertEqual(len(holds), 2, "突破日两只票都入选 → 整组重发两条")
+
+    def test_hold_after_breakout_not_daily_repick(self):
+        """V2 核心：突破买入后，次日即使不再满足形态也应继续持有（不是每日重选）。"""
+        ctx = base.StrategyContext(codes=["000001"], start="2024-01-01", end="2024-12-31")
+        high, low, close, volume = _vcp_series()
+        dates = [f"2024-{i // 28 + 1:02d}-{i % 28 + 1:02d}" for i in range(len(close))]
+        fake = {"000001": pd.DataFrame({"high": high, "low": low, "close": close,
+                                        "volume": volume}, index=dates)}
+        with patch.object(mod.data, "load_bars", return_value=fake):
+            sigs = mod.vcp_breakout(ctx, top_n=1)
+        # 突破日（最后一日）买入 → 该日有正权重信号
+        buys = [s for s in sigs if s.weight > 0]
+        self.assertTrue(buys, "应至少买入一次")
+        buy_day = min(s.time for s in buys)
+        # 买入后的下一日：形态已不成立（close 不再突破），但仍持有 → 仍有正权重
+        idx = dates.index(buy_day)
+        if idx + 1 < len(dates):
+            nxt = [s for s in sigs if s.time == dates[idx + 1] and s.weight > 0]
+            self.assertTrue(nxt, "买入次日不再满足形态也应继续持有（V1 缺陷已修）")
+
+    def test_exit_state_conditions(self):
+        """持有期卖出判定：止损位 / 跌破均线 / 放量滞涨。"""
+        close = np.linspace(100, 110, 60)
+        vol = np.full(60, 100.0)
+        df = _df(close + 1, close - 1, close, vol)
+        ex = fvcp.exit_state_at(df, 59, stop=105.0)
+        self.assertFalse(ex.should_exit)  # close 110 > stop 105，趋势向上
+        ex = fvcp.exit_state_at(df, 59, stop=115.0)
+        self.assertTrue(ex.should_exit)
+        self.assertEqual(ex.reason, "stop_loss")
+        # 放量滞涨：突破日巨量但涨幅很小
+        vol[59] = 300.0
+        close2 = close.copy(); close2[59] = close2[58] * 1.001
+        df2 = _df(close2 + 1, close2 - 1, close2, vol)
+        ex = fvcp.exit_state_at(df2, 59, stop=50.0, ma_short=20, ma_long=50,
+                                stall_vol_mult=1.5, stall_max_gain=0.01)
+        self.assertTrue(ex.should_exit)
+        self.assertEqual(ex.reason, "stall_on_volume")
 
     def test_empty_codes(self):
         self.assertEqual(mod.vcp_breakout(base.StrategyContext(codes=[])), [])

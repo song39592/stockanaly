@@ -268,3 +268,81 @@ def vcp_state_at(df: pd.DataFrame, i: int, *,
 def vcp_states(df: pd.DataFrame, **kwargs) -> list[VcpState]:
     """整段序列逐日判定（一致性检查 / 指标展示用；策略只需调用 `vcp_state_at`）。"""
     return [vcp_state_at(df, i, **kwargs) for i in range(len(df))]
+
+
+@dataclass
+class ExitState:
+    """持有期的卖出判定（每个调仓日对已持有票调用）。"""
+    should_exit: bool = False
+    reason: str = ""
+    close: float = 0.0
+    ma20: float = 0.0
+    ma50: float = 0.0
+    vol_mult: float = 0.0
+    day_change: float = 0.0
+    stop: float = 0.0
+
+
+def exit_state_at(df: pd.DataFrame, i: int, *, stop: float,
+                  use_ma: bool = True, ma_short: int = 20, ma_long: int = 50,
+                  use_stall: bool = True, stall_vol_mult: float = 1.5,
+                  stall_max_gain: float = 0.01,
+                  vol_ma_period: int = 50) -> ExitState:
+    """持有期卖出判定（纯计算、因果只用截至 i 的数据）。
+
+    卖出条件（任一触发即走，理由进 `reason` 供归因）：
+      1. **跌破止损位**：close[i] < stop（stop = 建仓日的末次收缩低点，策略记在 meta）；
+      2. **趋势走坏**（use_ma）：close[i] < MA(short) 或 close[i] < MA(long)；
+      3. **放量滞涨**（use_stall）：量 ≥ vol_ma × stall_vol_mult 且
+         当日涨幅 ≤ stall_max_gain（含收跌）——大量却推不动价，供需转弱。
+
+    ⚠️ 这里**不模拟盘中触发价**（不看 high/low 触止损），只用收盘判定，与回测的
+    收盘调仓口径一致；真实止损单需改成交模型，不在本内核范围。
+    """
+    st = ExitState(stop=float(stop))
+    if df is None or i < 0 or i >= len(df):
+        st.reason = "no_data"
+        return st
+    cols = _cols(df, ("close", "volume"))
+    close, volume = cols["close"], cols["volume"]
+    if not np.isfinite(close[i]):
+        st.reason = "no_bar"
+        return st
+    st.close = float(close[i])
+
+    # 1) 止损位
+    if np.isfinite(stop) and stop > 0 and close[i] < stop:
+        st.should_exit = True
+        st.reason = "stop_loss"
+        return st
+
+    def _ma_of(series: np.ndarray, n: int, at: int) -> float:
+        seg = series[max(0, at - n + 1):at + 1]
+        seg = seg[np.isfinite(seg)]
+        return float(seg.mean()) if seg.size >= max(2, n // 2) else float("nan")
+
+    # 2) 趋势走坏：跌破短/长均线
+    if use_ma:
+        st.ma20, st.ma50 = _ma_of(close, ma_short, i), _ma_of(close, ma_long, i)
+        if np.isfinite(st.ma20) and close[i] < st.ma20:
+            st.should_exit = True
+            st.reason = "below_ma_short"
+            return st
+        if np.isfinite(st.ma50) and close[i] < st.ma50:
+            st.should_exit = True
+            st.reason = "below_ma_long"
+            return st
+
+    # 3) 放量滞涨：量能足够但价格推不动
+    if use_stall and i > 0 and np.isfinite(close[i - 1]):
+        vol_ma = _ma_of(volume, vol_ma_period, i - 1)
+        if np.isfinite(vol_ma) and vol_ma > 0 and np.isfinite(volume[i]):
+            st.vol_mult = float(volume[i]) / vol_ma
+            st.day_change = float(close[i]) / float(close[i - 1]) - 1.0
+            if st.vol_mult >= stall_vol_mult and st.day_change <= stall_max_gain:
+                st.should_exit = True
+                st.reason = "stall_on_volume"
+                return st
+
+    st.reason = "hold"
+    return st
