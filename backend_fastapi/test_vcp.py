@@ -183,6 +183,23 @@ class TestVcpStrategy(unittest.TestCase):
         self.assertTrue(ex.should_exit)
         self.assertEqual(ex.reason, "stall_on_volume")
 
+    def test_stall_takes_priority_over_ma(self):
+        """V3 核心：同日同时满足放量滞涨与跌破 MA20 → 卖出原因必须是 stall（先判）。"""
+        # 前 50 日高位横盘（MA20≈100），最后一日跳空到 80（<MA20）且巨量微涨
+        close = np.full(60, 100.0)
+        close[59] = 80.0 * 1.001          # 相对前日 100 → 实际是 -19.9%，但设为"微涨"需前日也低
+        close[58] = 80.0                  # 前日已跌到 80 → 当日 +0.1%（滞涨区间）
+        vol = np.full(60, 100.0)
+        vol[59] = 300.0                   # 3 倍量 → stall 触发
+        df = _df(close + 1, close - 1, close, vol)
+        # 先独立验证 MA 条件确实成立（stall 提前 return 时 ExitState.ma20 不会被赋值）
+        ma20 = float(np.mean(close[40:60]))
+        self.assertLess(close[59], ma20, "构造前提：收盘应跌破 MA20")
+        ex = fvcp.exit_state_at(df, 59, stop=50.0, ma_short=20, ma_long=50,
+                                stall_vol_mult=1.5, stall_max_gain=0.01)
+        self.assertTrue(ex.should_exit)
+        self.assertEqual(ex.reason, "stall_on_volume", "stall 必须先于 MA 判定触发")
+
     def test_empty_codes(self):
         self.assertEqual(mod.vcp_breakout(base.StrategyContext(codes=[])), [])
 

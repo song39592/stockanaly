@@ -290,11 +290,13 @@ def exit_state_at(df: pd.DataFrame, i: int, *, stop: float,
                   vol_ma_period: int = 50) -> ExitState:
     """持有期卖出判定（纯计算、因果只用截至 i 的数据）。
 
-    卖出条件（任一触发即走，理由进 `reason` 供归因）：
+    卖出条件（**按序**判定，先命中即走，理由进 `reason` 供归因）：
       1. **跌破止损位**：close[i] < stop（stop = 建仓日的末次收缩低点，策略记在 meta）；
-      2. **趋势走坏**（use_ma）：close[i] < MA(short) 或 close[i] < MA(long)；
-      3. **放量滞涨**（use_stall）：量 ≥ vol_ma × stall_vol_mult 且
-         当日涨幅 ≤ stall_max_gain（含收跌）——大量却推不动价，供需转弱。
+      2. **放量滞涨**（use_stall）：量 ≥ vol_ma × stall_vol_mult 且
+         当日涨幅 ≤ stall_max_gain（含收跌）——大量却推不动价，供需转弱；
+         V3 起**先于均线判定**（V2 顺序为 stop→MA→stall，实测 stall 是正贡献、
+         MA20 是主要拖累，故让 stall 先触发，详见 docs/vcp-strategy-proposal.md §5.1.2）；
+      3. **趋势走坏**（use_ma）：close[i] < MA(short) 或 close[i] < MA(long)。
 
     ⚠️ 这里**不模拟盘中触发价**（不看 high/low 触止损），只用收盘判定，与回测的
     收盘调仓口径一致；真实止损单需改成交模型，不在本内核范围。
@@ -321,7 +323,22 @@ def exit_state_at(df: pd.DataFrame, i: int, *, stop: float,
         seg = seg[np.isfinite(seg)]
         return float(seg.mean()) if seg.size >= max(2, n // 2) else float("nan")
 
-    # 2) 趋势走坏：跌破短/长均线
+    # 2) 放量滞涨：量能足够但价格推不动。
+    # ⚠️ V3 起**先于均线判定**（V2 是 stop→MA20→MA50→stall，stall 排最后）：
+    # 实测 V2 报告里 stall 卖出 153 笔胜率 58%、盈亏 +6.3 万（正贡献），
+    # MA20 卖出 94 笔胜率仅 17%、−4.0 万（主要拖累）——stall 排最后会让
+    # 很多票在 stall 信号出现前就被 MA 抢先卖掉。让正贡献信号先触发。
+    if use_stall and i > 0 and np.isfinite(close[i - 1]):
+        vol_ma = _ma_of(volume, vol_ma_period, i - 1)
+        if np.isfinite(vol_ma) and vol_ma > 0 and np.isfinite(volume[i]):
+            st.vol_mult = float(volume[i]) / vol_ma
+            st.day_change = float(close[i]) / float(close[i - 1]) - 1.0
+            if st.vol_mult >= stall_vol_mult and st.day_change <= stall_max_gain:
+                st.should_exit = True
+                st.reason = "stall_on_volume"
+                return st
+
+    # 3) 趋势走坏：跌破短/长均线（stall 不触发时才判）
     if use_ma:
         st.ma20, st.ma50 = _ma_of(close, ma_short, i), _ma_of(close, ma_long, i)
         if np.isfinite(st.ma20) and close[i] < st.ma20:
@@ -332,17 +349,6 @@ def exit_state_at(df: pd.DataFrame, i: int, *, stop: float,
             st.should_exit = True
             st.reason = "below_ma_long"
             return st
-
-    # 3) 放量滞涨：量能足够但价格推不动
-    if use_stall and i > 0 and np.isfinite(close[i - 1]):
-        vol_ma = _ma_of(volume, vol_ma_period, i - 1)
-        if np.isfinite(vol_ma) and vol_ma > 0 and np.isfinite(volume[i]):
-            st.vol_mult = float(volume[i]) / vol_ma
-            st.day_change = float(close[i]) / float(close[i - 1]) - 1.0
-            if st.vol_mult >= stall_vol_mult and st.day_change <= stall_max_gain:
-                st.should_exit = True
-                st.reason = "stall_on_volume"
-                return st
 
     st.reason = "hold"
     return st

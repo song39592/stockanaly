@@ -104,7 +104,7 @@
 | 文件 | 动作 | 依据 |
 |---|---|---|
 | `backend_fastapi/formulas/vcp.py` | 新建：纯计算内核（zigzag 摆动 / 回调收敛 / 量能萎缩 / 突破判定），Series/ndarray 进出、无副作用 | 分层纪律：共用纯计算放中立包；若确认只有一个策略消费，也可先写在策略文件内，出现第二处再下沉（不提前过度抽象） |
-| `backend_fastapi/strategies/vcp_breakout.py` | 新建：文件名即 id，`@strategy(version="1")`；`inputs=["open","high","low","close","volume"]`；取数走 `data.load_bars`；横截面 top_n + 整组重发 | 策略契约（`ARCHITECTURE.md:287-325`）、样板 `rps_score.py` |
+| `backend_fastapi/strategies/vcp_breakout.py` | 新建：文件名即 id，当前 `@strategy(version="3")`（V1→V2→V3 历经持有逻辑修复、卖出顺序调整，均 bump）；`inputs=["high","low","close","volume"]`；取数走 `data.load_bars`；横截面 top_n + 整组重发 | 策略契约（`ARCHITECTURE.md:287-325`）、样板 `rps_score.py` |
 | `backend_fastapi/test_vcp.py`（或并入现有策略测试） | 新建：形态判定单测（构造已知收敛/不收敛序列、量能萎缩/未萎缩、放量突破/缩量假突破）+ 策略注册 + 全量重发 + `weight≥0`/`Σw≤1` 校验 | 插件注册 7 项校验（`registry.py:98-207`） |
 | `docs/vcp-strategy-proposal.md` | 本文件，实现后改成「已实现」并指向回测结论文档 | `docs-sync.md` |
 
@@ -182,6 +182,23 @@
 
 ⚠️ V2 相对 V1 的改善是**同池单份事实**；是否跨池成立、参数是否还要调，
 必须用换池分布说话，不凭这份账面数字下结论。
+
+### 5.1.2 V2 → V3：卖出判定顺序调整（2026-12-21）
+
+**触发**：V2 报告的卖出归因（§5.1.1 第 3 条）——`stall_on_volume` 153 笔胜率 58%、
+盈亏 +6.3 万（正贡献）；`below_ma_short` 94 笔胜率 17%、−4.0 万（主要拖累）。
+取证发现 `exit_state_at` 的判定顺序是 `stop → MA20 → MA50 → stall`，**stall 排最后**：
+很多票在 stall 信号出现前就被 MA20 抢先卖掉，这是"MA 亏、stall 赚"的结构性原因之一。
+
+**改动（唯一变量 = 判定顺序，参数默认值不变）**：
+- `formulas.vcp.exit_state_at`：顺序改为 **stop → stall → MA20 → MA50**；
+- `strategies.vcp_breakout.py`：`version` 2→3 + 描述文案同步（算法行为变了必须 bump，
+  报告 `strategy.version` 才能区分两版）；
+- `test_vcp.py`：新增 `test_stall_takes_priority_over_ma`（同日双条件成立时必须判 stall）；
+- 13 项单测全绿。
+
+**验证状态**：V2/V3 同池同区间 A/B 回测**未跑**。即使单池改善也只是观察级，
+必须按 §五做换池配对 + 同池打乱排序才能定论；判定顺序是否真的更好仍属**待验证假设**。
 
 ## 六、已知限制与后续选项
 
