@@ -342,6 +342,19 @@
 
 ### 变更
 
+- **MACD 计算下沉为单一来源（`formulas/macd.py`）**：此前副图指标
+  `indicators/macd.py` 与金叉/死叉策略 `strategies/macd.py` 各写了一份
+  `ewm → DIF → DEA → 柱`（数值本就一致，但属「同一口径两份实现」，改一处漏一处会
+  悄悄漂移且都不报错，违背 `project-structure.md` §四「同一份内核」纪律）。
+  现把 DIF/DEA/HIST 收敛到中立的 `formulas/macd.macd_series`，指标与策略都改为
+  复用（依赖方向「指标 → formulas ← 策略」），指标文件只留取数与展示包装。
+  为后续 MACD 背离策略铺路（第三个消费者不必再抄一份）。
+  **数值逐位一致**：`python -m indicators.golden` 报「完全一致」，`_golden.json` 无需更新；
+  新增 `test_macd_single_source` 4 项（静态守住两处不再出现 `ewm(` + 内核与旧内联逐位一致 +
+  指标输出 == 内核 + 策略 strength == 内核）全绿，`test_conventions` 5 项、全量 419 项通过。
+  全量唯一失败是既存独立问题 `test_market_symbol`（`810011`/`810014` 前缀判定不一致），
+  与本次无关、未触及。
+
 - 🔴 **涨跌停幅度改为 point-in-time ST 口径（历史 ST 的 5% 涨跌停不再漏判）**。
   - **动机**：主板风险警示股（ST/*ST）的日涨跌幅在 **2026-07-06** 之前是 ±5%
     （沪深北交易所《交易规则（2026年修订）》：2026-04-24 发布、**2026-07-06 施行**，
