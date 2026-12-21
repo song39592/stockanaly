@@ -6,6 +6,19 @@
 
 ### 新增
 
+- **新增 `macd_divergence` 策略（V1，已实现未回测）**：MACD 底背离抄底，落
+  `formulas/macd_div.py`（因果 zigzag 谷 + 背离判定 + 卖出判定纯计算）+
+  `strategies/macd_divergence.py`（文件名即 id，version=1；复用 `formulas.macd.macd_series`
+  与副图指标同一份）+ `test_macd_divergence.py`（11 项全绿）+ `docs/macd-div-proposal.md`。
+  口径：股价一谷比一谷低而 DIF 不创新低抬升、DIF 需零轴下（假背离过滤）、
+  第二个谷后 DIF 上穿 DEA 金叉买入；金叉时点口径为「谷确认日判定 + 金叉在谷位之后窗口内」
+  （否则会漏掉谷底次日就出现的金叉，已单测锁死 117/118 日因果性）；
+  持有到止损（谷底）/死叉/跌破 MA20，不每日重选。
+  **未回测**：换池配对 + 同池打乱排序未做，观察级、不设默认。
+  MACD 计算已在 `refactor/macd-single-source` 下沉为单一来源（本分支基于其合并后的 main），
+  指标 golden 数值完全一致、无需更新；全量 432 项唯一失败是既存 `test_market_symbol`
+  （`810011`/`810014` 前缀），与本次无关。
+
 - **ST/\*ST 剔除升级为「当日视角动态」（`SPEC_VERSION` 2026-12-15.a → 2026-12-18.a）**：
   原口径只在基准日（区间起点）判一次 ST、整票剔除 → 区间中途戴帽的票仍可能在戴帽后
   被买入（实测截面里 ST万邦/\*ST三房/ST信源等在 2026-04~05 戴帽后仍进持仓）。
