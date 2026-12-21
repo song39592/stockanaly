@@ -258,6 +258,11 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
         _prog(done, total)
 
     requested = len(codes)
+    # ST 动态剔除的口径取自回测范围，必须在生成信号前交给策略层。
+    # half 是戴帽票半仓实验档，不做前置剔除；block 才在排序/截断前过滤。
+    st_exclude = bool(set((scope_extra or {}).get("exclude") or [])
+                      & {"st", "star_st"})
+    st_build_mode = str(st_build_mode or "block")
     # 取数区间（短窗口要向前多取预热根）—— **唯一实现**在股票池层：
     # 注入判定与取数必须用同一个区间，否则两边算出两个「区间内根数」。
     start, end = universe.resolve_window(start, end, window)
@@ -275,11 +280,22 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
         raise RuntimeError("所选范围内没有可用数据，无法回测")
     _prog.finish()
 
+    # ST 区间表比原来提前到策略阶段前加载：策略层前置过滤必须用同一份表，
+    # 不能另取一次（取不到继续按板块幅度算涨跌停，但前置过滤无表可用 → 不拦）。
+    st_intervals: dict = {}
+    try:
+        st_intervals = data.load_st_intervals(list(usable.keys()))
+    except Exception as exc:                       # noqa: BLE001
+        errors.append(f"ST 区间表取数失败（本次不做前置剔除，按板块幅度判涨跌停）："
+                      f"{type(exc).__name__}: {exc}")
+
     # 阶段 2：计算策略信号。
     # 策略函数是自己遍历 ctx.codes 的（见 base.run），外部插不进逐票回调 ——
     # 但策略内部的取数走 data.load_bars，会退回本线程的取数接收器报到本阶段。
     _prog.begin("strategy")
-    ctx = base.StrategyContext(codes=list(usable.keys()), start=start, end=end, adjust="hfq")
+    ctx = base.StrategyContext(codes=list(usable.keys()), start=start, end=end,
+                               adjust="hfq", st_intervals=st_intervals,
+                               st_exclude=st_exclude, st_build_mode=st_build_mode)
     # 策略层跳过的标的（如筹码矩阵不可得）必须显式回传：
     # 否则「少算了多少只」不可见 → 同一区间不同时间跑出不同结果也无从解释。
     # run 前先 drain 一次：清掉上一次运行残留的记录（同进程连续跑多个策略时）。
@@ -291,6 +307,12 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
         remove_sink(_prev_sink)
         _collect_skips(errors)
     _prog.finish()
+
+    # 策略层 ST 前置过滤统计：set 要转成可 JSON 序列化的列表；这只影响报告留痕，
+    # 不回写信号（被过滤的候选从未进入目标权重，自然也不会进成交表）。
+    st_prefilter = dict(ctx.st_prefilter or {})
+    st_pre_codes = st_prefilter.pop("codes", set()) or set()
+    st_prefilter["codes"] = sorted(str(c) for c in st_pre_codes)
 
     close_by_code = {c: usable[c]["close"] for c in usable}
     positions = base.signals_to_positions(signals, close_by_code)
@@ -352,16 +374,7 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
     except Exception as exc:               # noqa: BLE001 - 取不到不该拖垮回测
         errors.append(f"除权明细取数失败：{type(exc).__name__}: {exc}")
 
-    # 阶段 4c：ST 区间表（point-in-time 风险警示状态）。
-    # 主板风险警示股在 2026-07-06 新规生效前是 ±5% → 涨跌停价必须**逐日**按当日
-    # 幅度算，否则「一字跌停卖不出」判不出来 → 卖出按开盘价成交 → 收益偏乐观。
-    # 取不到表 → 退回「非风险警示」的板块幅度（并在报告里留痕），不中止回测。
-    st_intervals: dict = {}
-    try:
-        st_intervals = data.load_st_intervals(list(codes or []))
-    except Exception as exc:               # noqa: BLE001 - 取不到不该拖垮回测
-        errors.append(f"ST 区间表取数失败（本次按板块幅度判涨跌停）：{type(exc).__name__}: {exc}")
-
+    # ST 区间表已在策略阶段前加载（策略前置过滤与成交层涨跌停共用同一份）。
     # 阶段 5：统计与写报告（这一段不可细分 → 进度停在本阶段起点）。
     _prog.begin("stats")
     core = stats.compute(positions, close_by_code, initial_capital=initial_capital,
@@ -384,13 +397,19 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
                          stop_loss_pct=stop_loss_pct,
                         stopped_out_cooldown=stopped_out_cooldown,
                         st_intervals=st_intervals,
-                        st_exclude=bool(set(scope_extra.get("exclude") or [])
-                                        & {"st", "star_st"}),
+                        st_exclude=st_exclude,
                         st_build_mode=st_build_mode,
                         ex_dividend_by_code=ex_dividend_by_code)
 
     trades: list[dict] = core.pop("trades", []) or []
     flags: list[str] = core.pop("flags", []) or []
+    # ST 前置过滤属于策略层口径，不来自 stats.compute；在此合并进报告。
+    core["st_dynamic"] = {
+        "mode": "prefilter",
+        "enabled": bool(st_prefilter.get("enabled")),
+        "prefiltered_candidates": int(st_prefilter.get("candidates_filtered") or 0),
+        "codes": st_prefilter.get("codes") or [],
+    }
 
     # 名称补齐（只做展示口径，不影响统计）。
     per_stock, trunc_info = stats.truncate_per_stock(core["per_stock"], 500)

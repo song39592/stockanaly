@@ -21,6 +21,7 @@ import pandas as pd
 import chipformulas as chip_formulas
 from formulas.peak import peak_band_series
 from .core.base import strategy, ParamSpec, Signal, checkpoint, Cancelled
+from .core.st_filter import filter_buy_codes, st_buy_mask
 
 
 def _gray_series(code: str, fetch_start, end, bins: int, band_pct: float = 20.0,
@@ -47,6 +48,7 @@ def _gray_series(code: str, fetch_start, end, bins: int, band_pct: float = 20.0,
 
 @strategy(
     id="gray_peak_thresh",
+    version="2",
     name="灰色峰簇占比(GRAYP) · 阈值选股",
     category="筹码",
     description="每 N 个交易日在池内选出当日 GRAYP（锁仓灰色峰簇占比 %）大于阈值的标的等权持有；"
@@ -126,13 +128,16 @@ def gray_peak_thresh(ctx, threshold: float = 80.0, rebalance: int = 1, window: i
     dates = list(panel.index)
     signals: list[Signal] = []
     held: set[str] = set()
+    st_mask = st_buy_mask(ctx, [str(d)[:10] for d in dates], list(panel.columns))
+    code_index = {str(c): i for i, c in enumerate(panel.columns)}
 
     for k in range(0, len(dates), rebalance):
         day = dates[k]
         row = panel.loc[day].dropna()
         if row.empty:
             continue
-        picks = set(row[row > threshold].index)
+        candidates = filter_buy_codes(ctx, row.index, st_mask, k, code_index, held)
+        picks = set(row.loc[candidates][row.loc[candidates] > threshold].index)
         day_s = str(day)[:10]
 
         for code in sorted(held - picks):

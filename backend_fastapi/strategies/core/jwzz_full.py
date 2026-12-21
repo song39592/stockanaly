@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from .base import Signal
+from .st_filter import filter_buy_rows, st_buy_mask
 
 
 BUY_REASON = "JWZZ 上穿阈值买入"
@@ -16,7 +17,7 @@ SELL_REASON = "JWZZ 下穿阈值卖出"
 HOLD_REASON = "JWZZ 持有(事件日重发)"
 
 
-def build_full_signals(panel, position: float = 1.0) -> list[Signal]:
+def build_full_signals(panel, position: float = 1.0, ctx=None) -> list[Signal]:
     """按上穿买入 / 下穿卖出生成完整目标组合信号。
 
     契约与旧 `jwzz_cross_all` 一致：
@@ -24,6 +25,7 @@ def build_full_signals(panel, position: float = 1.0) -> list[Signal]:
     * 有事件的日子把全部持仓按 `position / len(new_held)` 重新等权；
     * 卖单先发，再把新持仓整组重发（少发一条 = 静默清仓）；
     * 新买入的 meta 带 `value` 与 `rank`（按当日 JWZZ 降序）；
+    * ctx 带 ST 前置开关时，在候选排名/等权前去掉当日风险警示股。
     * 停牌日不产生事件，也不占买入名额。
     """
     codes = list(panel.cols)
@@ -36,6 +38,7 @@ def build_full_signals(panel, position: float = 1.0) -> list[Signal]:
     val_m = panel.val
     row_of = {c: i for i, c in enumerate(codes)}
     pos = min(1.0, max(0.0, float(position)))
+    st_mask = st_buy_mask(ctx, days, codes) if ctx is not None else None
 
     signals: list[Signal] = []
     held: set[str] = set()
@@ -45,8 +48,11 @@ def build_full_signals(panel, position: float = 1.0) -> list[Signal]:
         to_sell = {c for c in held if dn_m[row_of[c], t]}
 
         # 买入：当日上穿 + 有行情 + 昨日未持有；按 JWZZ 降序登记 rank
-        to_buy = [codes[i] for i in np.flatnonzero(up_m[:, t])
-                  if bar_m[i, t] and codes[i] not in held]
+        buy_rows = [int(i) for i in np.flatnonzero(up_m[:, t])
+                    if bar_m[i, t] and codes[i] not in held]
+        # ST/*ST 前置过滤：在排名/等权前去掉当日风险警示股，不进成交表。
+        buy_rows = filter_buy_rows(ctx, buy_rows, st_mask, t, codes)
+        to_buy = [codes[i] for i in buy_rows]
         to_buy.sort(key=lambda c: -float(val_m[row_of[c], t]))
 
         if not to_sell and not to_buy:

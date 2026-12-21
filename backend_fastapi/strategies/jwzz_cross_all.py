@@ -56,7 +56,7 @@ from formulas.jwzz import DEFAULT_PERIOD, jwzz_panel
     outputs="目标权重向量(组合占比) + 因子值(meta)",
     requires_pool=False,
     # v2：买入由「当前强势状态」改为「上穿事件」（dn 早已是下穿事件）；口径变了必须 bump
-    version="3",
+    version="4",
     params=[
         ParamSpec("cost_period", "int", DEFAULT_PERIOD, min=2, max=250,
                    label="成本EMA周期"),
@@ -90,4 +90,4 @@ def jwzz_cross_all(ctx, cost_period: int = DEFAULT_PERIOD, threshold: float = 95
         return []
 
     # 发单契约与诊断版共用同一份实现：上穿买、下穿卖、事件日整组等权重发。
-    return build_full_signals(panel, position=pos)
+    return build_full_signals(panel, position=pos, ctx=ctx)

@@ -61,7 +61,7 @@ import logutil
 
 logger = logutil.logger
 
-SCHEMA = "backtest-report/11"       # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日；6：显式资金+股数口径（per_stock/trades 字段语义与数值口径全变）；7：卖出止盈止损四档/双阈值/cooldown 占位/命中统计；8：止盈/止损独立启用开关与启用侧标记；9：强平成交价来源（触发价 vs sell_mode）；10：涨跌停幅度口径（point-in-time ST）；11：当日视角 ST 动态剔除留痕（st_dynamic）
+SCHEMA = "backtest-report/12"       # 2：组合权重口径 + 成本分层 + 新指标组；3：买入时异动过滤留痕；4：买入价上限留痕；5：破产标记修正（bankrupt 无条件）+ 逐笔归因改按信号日；6：显式资金+股数口径（per_stock/trades 字段语义与数值口径全变）；7：卖出止盈止损四档/双阈值/cooldown 占位/命中统计；8：止盈/止损独立启用开关与启用侧标记；9：强平成交价来源（触发价 vs sell_mode）；10：涨跌停幅度口径（point-in-time ST）；11：成交层 ST 动态拦截留痕；12：ST 动态剔除改为策略层前置过滤，st_dynamic 字段语义改为 prefiltered_candidates/codes
 # ⚠️ 报告 schema 与 `metrics.schema_version` 是**两条独立的轴**，别混：
 #   · `metrics.schema_version` = **绩效数字的计算口径**（equity_model / 成交价模型）。
 #     改了它 → 净值/夏普/回撤的数值变 → 旧报告的绩效数字不可与新报告对比，必须 bump。

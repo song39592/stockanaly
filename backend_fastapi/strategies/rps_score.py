@@ -48,11 +48,13 @@
 from __future__ import annotations
 
 from .core.base import strategy, ParamSpec, Signal, checkpoint
+from .core.st_filter import filter_buy_codes, st_buy_mask
 from .core import data
 
 
 @strategy(
     id="rps_score",
+    version="2",
     name="RPS 强势股评分",
     category="选股",
     description="从全市场日线自行计算 RPS（与 RPS 页面同源：取 max(RPS50,RPS120,RPS250)≥阈值的"
@@ -135,6 +137,8 @@ def rps_score(ctx, rps_threshold: int = 90, watch_score: int = 50, focus_score: 
     signals: list[Signal] = []
     held: set[str] = set()          # ★ 组合权重契约：自己维护持仓集合
     rb_counter = 0
+    st_mask = st_buy_mask(ctx, dates, universe)
+    code_index = {str(c): i for i, c in enumerate(universe)}
 
     for i, d in enumerate(dates):
         if not in_range(d):
@@ -201,7 +205,8 @@ def rps_score(ctx, rps_threshold: int = 90, watch_score: int = 50, focus_score: 
                      else ("观察" if score >= watch_score else "暂不关注"))
             info[code] = (score, days, ind, label)
 
-        ranked = [c for c, v in sorted(info.items(),
+        candidates = filter_buy_codes(ctx, info.keys(), st_mask, i, code_index, held)
+        ranked = [c for c, v in sorted(((c, info[c]) for c in candidates),
                    key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))
                  if v[0] >= watch_score][:top_n]
 

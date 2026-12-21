@@ -63,6 +63,7 @@ import pandas as pd
 
 from .core.base import strategy, ParamSpec, Signal
 from .core import data
+from .core.st_filter import filter_buy_rows, st_buy_mask
 from formulas.jwzz import jwzz_panel, ema_cost_line
 from core.limit_price import limit_pct
 
@@ -72,7 +73,7 @@ DEFAULT_COST_PERIOD = 5
 
 @strategy(
     id="jwzz_limit_pre",
-    version="2",
+    version="3",
     name="JWZZ 隔日涨停预判",
     category="趋势",
     description="用「次日涨停价」替代信号日收盘价算 JWZZ 偏离度并排序，"
@@ -125,6 +126,7 @@ def jwzz_limit_pre(ctx, cost_period: int = DEFAULT_COST_PERIOD,
     signals: list[Signal] = []
     held: set[str] = set()
     col_i = {c: i for i, c in enumerate(cols)}
+    st_mask = st_buy_mask(ctx, day_index, cols)
 
     for t, day in enumerate(day_index):
         # ---- 目标组合：按**预测** JWZZ 降序取前 N（买入与卖出同一套口径）----
@@ -133,6 +135,8 @@ def jwzz_limit_pre(ctx, cost_period: int = DEFAULT_COST_PERIOD,
         pred_day = pred_m[:, t]
         valid = ok_m[:, t] & bar_m[:, t] & np.isfinite(pred_day)
         idx = np.flatnonzero(valid)
+        # ST 前置过滤：在排序/截断前去掉，下一名自然补位。
+        idx = filter_buy_rows(ctx, idx, st_mask, t, cols, held)
         if idx.size:
             order = idx[np.argsort(-pred_day[idx], kind="stable")]
             picks = {cols[i] for i in order[offset:offset + top_n]}

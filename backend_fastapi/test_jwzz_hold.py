@@ -342,7 +342,7 @@ class TestJwzzCrossAllEvents(unittest.TestCase):
     def test_passes_registry_validation_and_version(self):
         rec = registry._validate_module("jwzz_cross_all", "jwzz_cross_all.py")
         self.assertEqual(rec.get("status"), "ok", rec.get("error"))
-        self.assertEqual(base.REGISTRY["jwzz_cross_all"].version, "3")
+        self.assertEqual(base.REGISTRY["jwzz_cross_all"].version, "4")
 
 
 class TestJwzzCrossAllValue(unittest.TestCase):
@@ -397,7 +397,7 @@ class TestJwzzCrossAllValue(unittest.TestCase):
     def test_passes_registry_validation_and_version(self):
         rec = registry._validate_module("jwzz_cross_all_value", "jwzz_cross_all_value.py")
         self.assertEqual(rec.get("status"), "ok", rec.get("error"))
-        self.assertEqual(base.REGISTRY["jwzz_cross_all_value"].version, "2")
+        self.assertEqual(base.REGISTRY["jwzz_cross_all_value"].version, "3")
         params = {p.name: p.default for p in base.REGISTRY["jwzz_cross_all_value"].params}
         self.assertIn("max_buy_value", params)
         # v2：默认门槛从 -145 bump 到 -140（3年+6年跨池验证后的定档）

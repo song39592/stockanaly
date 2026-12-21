@@ -35,10 +35,12 @@ import chipformulas as chip_formulas
 from formulas import scr
 from .core import data
 from .core.base import strategy, ParamSpec, Signal, checkpoint
+from .core.st_filter import filter_buy_codes, st_buy_mask
 
 
 @strategy(
     id="scr90",
+    version="2",
     name="筹码集中度90 · 升序选股",
     category="筹码",
     description="每 N 个交易日在池内按 SCR90（集中度90）升序排名，取最集中的前 K 只持有，"
@@ -107,13 +109,17 @@ def scr90(ctx, top_n: int = 100, rebalance: int = 5, window: int = 250,
     dates = list(panel.index)
     signals: list[Signal] = []
     held: set[str] = set()              # ★ 自己维护持仓集合
+    st_mask = st_buy_mask(ctx, [str(d)[:10] for d in dates], list(panel.columns))
+    code_index = {str(c): i for i, c in enumerate(panel.columns)}
 
     for k in range(0, len(dates), rebalance):
         day = dates[k]
         row = panel.loc[day].dropna()            # 该日缺值的票不参与本次排名
         if row.empty:
             continue
-        picks = set(row.sort_values().index[:min(top_n, len(row))])
+        candidates = filter_buy_codes(ctx, row.index, st_mask, k, code_index, held)
+        ranked = list(row.loc[candidates].sort_values().index[:min(top_n, len(candidates))])
+        picks = set(ranked)
         day_s = str(day)[:10]
 
         # 掉出的票显式 weight=0：不发的话这一天不会进入引擎的 rebalance_dates，
@@ -124,7 +130,6 @@ def scr90(ctx, top_n: int = 100, rebalance: int = 5, window: int = 250,
 
         # 完整目标组合：等权分配总仓位
         w = (pos / len(picks)) if picks else 0.0
-        ranked = list(row.sort_values().index[:min(top_n, len(row))])
         for code in sorted(picks):
             signals.append(Signal(
                 code=code, time=day_s, weight=w,

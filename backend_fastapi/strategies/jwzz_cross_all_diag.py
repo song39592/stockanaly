@@ -34,7 +34,7 @@ from .core.jwzz_full import build_full_signals
     inputs=["close", "volume", "amount"],
     outputs="目标权重向量(组合占比) + 买入信号日 PEAKDEV/WIN/SCR(meta)",
     requires_pool=False,
-    version="1",
+    version="2",
     params=[
         ParamSpec("cost_period", "int", 10, min=2, max=250, label="成本EMA周期"),
         ParamSpec("threshold", "float", -150.0, min=-500.0, max=2000.0,
@@ -54,7 +54,7 @@ def jwzz_cross_all_diag(ctx, cost_period: int = 10,
     panel = jwzz_panel(bars, period=max(2, int(cost_period)),
                        threshold=float(threshold),
                        smooth_period=max(0, int(smooth_period)))
-    signals = build_full_signals(panel, position=position)
+    signals = build_full_signals(panel, position=position, ctx=ctx)
     # 诊断值按信号日截止取行情；失败只丢 meta，不影响交易信号。
     attach_buy_chip_meta(signals)
     return signals
