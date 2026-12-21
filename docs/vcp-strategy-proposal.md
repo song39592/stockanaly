@@ -1,13 +1,13 @@
-# VCP（波动收缩形态）策略实现方案（待确认，未实现）
+# VCP（波动收缩形态）策略实现方案
 
-> 状态：**方案稿**，用户 2026-12-21 选择「先出方案再写」「净利润断层先不做」。
+> 状态：**已实现至 V4**（日/周/月判定周期可选）；回测报告分析见 `docs/vcp-report.md`。
+> 用户 2026-12-21 选择「先出方案再写」「净利润断层先不做」。
 > 参考：`https://www.xueqiu.com/7540182418/356967050`（米勒维尼《股票魔法师》VCP 科普）。
 > 该文只给定性描述、无数值阈值 → 本方案把定性条件翻译成**可编码、可回测**的口径，
 > 参数默认值是本方案的**提议值**，不是已验证结论，实现后须按 `data-analysis.md`
 > 做同参复现 + 换池配对才能谈有效性。
 > 纪律：三档措辞见 `.codebuddy/rules/report-analysis.md`；分层见 `engineering-standards.md`。
-> ⚠️ `scripts/check-docs.ps1` 会把本文件 §四列出的 3 个**待建文件**报为 WARN（路径尚未
-> 创建），这是方案稿的预期行为、退出码仍为 0；实现落地后 WARN 自动消失。
+> §四列出的文件均已落地；`scripts/check-docs.ps1` 退出码应为 0。
 
 ## 一、范围界定
 
@@ -104,9 +104,10 @@
 | 文件 | 动作 | 依据 |
 |---|---|---|
 | `backend_fastapi/formulas/vcp.py` | 新建：纯计算内核（zigzag 摆动 / 回调收敛 / 量能萎缩 / 突破判定），Series/ndarray 进出、无副作用 | 分层纪律：共用纯计算放中立包；若确认只有一个策略消费，也可先写在策略文件内，出现第二处再下沉（不提前过度抽象） |
-| `backend_fastapi/strategies/vcp_breakout.py` | 新建：文件名即 id，当前 `@strategy(version="3")`（V1→V2→V3 历经持有逻辑修复、卖出顺序调整，均 bump）；`inputs=["high","low","close","volume"]`；取数走 `data.load_bars`；横截面 top_n + 整组重发 | 策略契约（`ARCHITECTURE.md:287-325`）、样板 `rps_score.py` |
+| `backend_fastapi/strategies/vcp_breakout.py` | 新建：文件名即 id，当前 `@strategy(version="4")`（V1→V2→V3→V4 历经持有逻辑修复、卖出顺序调整、判定周期可选，均 bump）；`inputs=["high","low","close","volume"]`；取数走 `data.load_bars`；横截面 top_n + 整组重发 | 策略契约（`ARCHITECTURE.md:287-325`）、样板 `rps_score.py` |
 | `backend_fastapi/test_vcp.py`（或并入现有策略测试） | 新建：形态判定单测（构造已知收敛/不收敛序列、量能萎缩/未萎缩、放量突破/缩量假突破）+ 策略注册 + 全量重发 + `weight≥0`/`Σw≤1` 校验 | 插件注册 7 项校验（`registry.py:98-207`） |
-| `docs/vcp-strategy-proposal.md` | 本文件，实现后改成「已实现」并指向回测结论文档 | `docs-sync.md` |
+| `docs/vcp-strategy-proposal.md` | 本文件：方案 + V1→V4 改动取证 | `docs-sync.md` |
+| `docs/vcp-report.md` | 回测报告分析（7 份，重点 V4 周/月档） | `docs-sync.md` |
 
 不改动：`core/`、其它策略、`indicators/`（V1 不做副图指标 → 无需跑 golden）、数据库表。
 
@@ -200,13 +201,44 @@
 **验证状态**：V2/V3 同池同区间 A/B 回测**未跑**。即使单池改善也只是观察级，
 必须按 §五做换池配对 + 同池打乱排序才能定论；判定顺序是否真的更好仍属**待验证假设**。
 
+### 5.1.3 V3 → V4：形态判定周期可选（day/week/month，2026-12-21）
+
+**需求**：用户问"周月是不是改放前端设置"——调研确认前端策略面板会按后端
+`ParamSpec(type="choice")` 自动生成下拉框（`launcher/StrategyPage.cs:470-480`），
+无需改 C#；真正工作量在后端判定层。故 V4 加 `judge_period` choice 参数。
+
+**改动**：
+- `data.resample_bars_df(df, period)`：DataFrame ↔ list[dict] 适配，
+  合样走 `kline_service.resample`（→ `core/periods` 唯一实现），不另写分桶规则；
+  **只用于策略内部形态判定，回测引擎仍日线**（年化 252 / T+1 / 持仓天数不变）。
+- `formulas.vcp.vcp_state_at`：新增 `year_window` 参数（默认 250），替换硬编码 250；
+  否则周线档 250 根 = 5 年，涨幅基准被拉到远古低点。
+- `strategies.vcp_breakout`：加 `judge_period`（默认 day）；按周期选**绝对根数表**
+  （day 50/150/200/20/250；week 10/30/40/4/50；month 5/12/18/3/24），
+  不用机械除法（month 档 50÷21≈2 根会让短均线退化、失去意义）；
+  `exit_ma` 按 week÷5 / month÷10 换算并保底 3 根；`version` 3→4。
+- 信号日 = 每桶最后交易日（真实交易日），引擎 T+1 执行天然对齐；
+  meta 记 `judge_period` / `held_bars` 供报告追溯。
+
+**验证**：15 项单测全绿（新增 `judge_period` 参数注册、周线合样 OHLC/量能口径）；
+真实数据烟测三档跑通（359 日 → 78 周 → 18 月，3 只票均无突破属正常）。
+默认 day 档 `resample_bars_df(day)` 原样返回、换算表全等原值 → 保持 V3 行为。
+
+**未验证**：三档同池 A/B + 换池配对**未跑**；周/月档相对于日线是否更好、
+以及周线档参数是否合适，全是**待验证假设**，不给任何效果结论。
+
 ## 六、已知限制与后续选项
 
 - **无盘中止损单**：V2 已把止损位用于**收盘判定**（`exit_state_at` 触发即发 weight=0），
   但仍是收盘价触发，不是盘中触及价止损；要盘中触发须改成交模型（另行评审）。
 - **无财报共振**：见 §一；如后续要加，需新建 PIT 财报落盘（数据管线 + 公布日防前视）。
-- **日线 vs 周线**：经典 VCP 用周线收敛，本方案日线近似；若效果差，下一步是先解决
-  stats 年化口径再上周线，而不是继续堆参数。
+- **判定周期可选（V4）**：`judge_period`（day/week/month，choice 下拉框自动出现在
+  前端策略面板）控制**形态判定周期**；周/月线走 `data.resample_bars_df` →
+  `kline_service.resample` → `core/periods` 唯一合样实现现算，**回测引擎仍固定日线**
+  （年化 252、T+1、持仓天数语义不变）。合样后信号日 = 每桶最后交易日（真实交易日），
+  引擎 T+1 执行天然对齐。周期参数用**绝对根数表**（day 50/150/200/20/250；
+  week 10/30/40/4/50；month 5/12/18/3/24）而非机械除以 5/21 —— 后者会让 month 档
+  短均线退化成 2 根、失去意义。默认 day 保持 V3 逐位行为。详见 §5.1.3。
 - **zigzag 重绘**：摆动点确认依赖后续走势，判定只用"已确认"的历史摆动，
   不得用未来数据回填当前信号（实现时用 `min/max` 的因果滚动窗口，或明确记录
   "当日可确认的摆动点"集合）。

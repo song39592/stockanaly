@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""VCP（波动收缩形态）放量突破选股策略（V3，突破买入 + 持有到趋势走坏）。
+"""VCP（波动收缩形态）放量突破选股策略（V4，判定周期可选 日/周/月）。
+
+⚠️ V3 → V4：`judge_period`（day/week/month，前端 choice 下拉框自动渲染）控制
+**形态判定周期**——周/月线由 `data.resample_bars_df`（→ kline_service → core/periods
+唯一合样实现）现算，所有周期参数（MA/年低点窗口/量能均期）按 1 根≈5/21 交易日换算。
+**回测引擎仍固定日线**（年化 252、T+1、持仓天数语义不变）；合样后信号日 = 每桶最后
+交易日（真实交易日），引擎 T+1 执行天然对齐。默认 day 保持 V3 行为（逐位一致）。
 
 算法（逐日、全市场横截面筛选；判定内核在 `formulas/vcp.py`）：
   对每个交易日、每只**未持有**的票，用因果已确认摆动点判断：
@@ -54,6 +60,8 @@ _FIELDS = ["high", "low", "close", "volume"]
     outputs="目标权重向量(组合占比) + 形态因子(meta: contractions/vol_ratio/stop/score/exit_reason)",
     requires_pool=False,
     params=[
+        ParamSpec("judge_period", "choice", "day", choices=["day", "week", "month"],
+                  label="形态判定周期(回测引擎仍日线)"),
         ParamSpec("top_n", "int", 10, min=1, max=200, label="持仓槽位数"),
         ParamSpec("position", "float", 1.0, min=0.1, max=1.0, label="总仓位系数"),
         ParamSpec("min_score", "float", 70.0, min=0.0, max=100.0, label="入选评分门槛"),
@@ -73,9 +81,9 @@ _FIELDS = ["high", "low", "close", "volume"]
         ParamSpec("stall_vol_mult", "float", 1.5, min=1.0, max=5.0, label="放量滞涨量能倍数"),
         ParamSpec("stall_max_gain", "float", 0.01, min=-0.05, max=0.10, label="放量滞涨最大涨幅"),
     ],
-    version="3",
+    version="4",
 )
-def vcp_breakout(ctx, top_n: int = 10, position: float = 1.0, min_score: float = 70.0,
+def vcp_breakout(ctx, judge_period: str = "day", top_n: int = 10, position: float = 1.0, min_score: float = 70.0,
                  pivot_pct: float = 0.03, min_contractions: int = 2,
                  max_contractions: int = 4, contraction_tol: float = 0.005,
                  last_contraction_max: float = 0.06, range_shrink_max: float = 1.05,
@@ -98,10 +106,38 @@ def vcp_breakout(ctx, top_n: int = 10, position: float = 1.0, min_score: float =
     if not bars:
         return []
 
+    # 周期合样：只用于**形态判定**，回测引擎仍日线（年化 252 / T+1 不变）。
+    # 合样走 data.resample_bars_df → kline_service.resample → core/periods 唯一实现；
+    # 合样后的 index = 每桶最后交易日（真实交易日），引擎按 T+1 执行语义天然对齐。
+    judge_period = str(judge_period or "day").strip().lower()
+    if judge_period not in ("day", "week", "month"):
+        judge_period = "day"
+    if judge_period != "day":
+        bars = {code: data.resample_bars_df(df, judge_period) for code, df in bars.items()}
+        bars = {code: df for code, df in bars.items() if df is not None and not df.empty}
+        if not bars:
+            return []
+
     dates = sorted({d for df in bars.values() for d in df.index})
     if not dates:
         return []
 
+    # ⚠️ 周期换算：vcp_state_at / exit_state_at 的所有周期参数都是**根数**语义。
+    # 日线 1 根 = 1 交易日；周线 1 根 ≈ 5 交易日；月线 1 根 ≈ 21 交易日。
+    # 不换算会把"1 年低点窗口 250 根"在周线上变成 250 周（≈5 年）→ 涨幅基准错。
+    # ⚠️ 不用统一除法：month 档 1 根≈21 交易日，若把 ma_fast=50 机械除 21 得 2 根
+    # （退化成两点均线，失去意义）、year_window=250 除 21 得 12 个月（=1 年，碰巧对），
+    # 但 exit_ma_short=20 除 21 也退化为 2 → 卖出条件失真。故按周期给**绝对根数**表：
+    #   day  = 日线原值（V3 行为，逐位一致）
+    #   week ≈ 日线 /5（10/30/40 周、4 周斜率、50 周≈1 年）
+    #   month≈ 日线 /10~12（5/12/18 月、3 月斜率、24 月≈2 年；比机械 /21 保守，
+    #          避免短均线退化成 2 根；month 档样本少，本就是观察级）
+    _PERIOD_BARS = {
+        "day":   dict(ma_fast=50, ma_mid=150, ma_slow=200, slope=20, vol_ma=50, year=250),
+        "week":  dict(ma_fast=10, ma_mid=30,  ma_slow=40,  slope=4,  vol_ma=10, year=50),
+        "month": dict(ma_fast=5,  ma_mid=12,  ma_slow=18,  slope=3,  vol_ma=5,  year=24),
+    }
+    pb = _PERIOD_BARS[judge_period]
     kw = dict(pivot_pct=float(pivot_pct),
               min_contractions=int(min_contractions), max_contractions=int(max_contractions),
               contraction_tol=float(contraction_tol),
@@ -110,9 +146,16 @@ def vcp_breakout(ctx, top_n: int = 10, position: float = 1.0, min_score: float =
               vol_shrink_ratio=float(vol_shrink_ratio), vol_dryup_ratio=float(vol_dryup_ratio),
               breakout_buffer=float(breakout_buffer),
               breakout_vol_mult=float(breakout_vol_mult),
-              min_advance_pct=float(min_advance_pct))
-    exit_kw = dict(ma_short=int(exit_ma_short), ma_long=int(exit_ma_long),
-                   stall_vol_mult=float(stall_vol_mult), stall_max_gain=float(stall_max_gain))
+              min_advance_pct=float(min_advance_pct),
+              ma_fast=pb["ma_fast"], ma_mid=pb["ma_mid"], ma_slow=pb["ma_slow"],
+              ma_slope_window=pb["slope"], vol_ma_period=pb["vol_ma"],
+              year_window=pb["year"])
+    # 用户可调的 exit_ma 也按周期换算；week /5、month /10，并保底 3 根（防退化）
+    ma_div = {"day": 1, "week": 5, "month": 10}[judge_period]
+    exit_kw = dict(ma_short=max(3, int(round(exit_ma_short / ma_div))),
+                   ma_long=max(3, int(round(exit_ma_long / ma_div))),
+                   stall_vol_mult=float(stall_vol_mult), stall_max_gain=float(stall_max_gain),
+                   vol_ma_period=pb["vol_ma"])
 
     # code -> [(date, df, j), ...] 按日期升序；供持有期按当日下标取数
     rows_by_code: dict[str, list[tuple[str, object, int]]] = {}
@@ -153,10 +196,11 @@ def vcp_breakout(ctx, top_n: int = 10, position: float = 1.0, min_score: float =
                 signals.append(Signal(
                     code=code, time=day, weight=0.0,
                     reason=f"VCP卖出({ex.reason}: 止损{info['stop']:.2f}/收{ex.close:.2f}/"
-                           f"MA{exit_ma_short}={ex.ma20:.2f}/MA{exit_ma_long}={ex.ma50:.2f})",
+                           f"MA{exit_kw['ma_short']}={ex.ma20:.2f}/"
+                           f"MA{exit_kw['ma_long']}={ex.ma50:.2f})",
                     meta={"exit_reason": ex.reason, "stop": round(info["stop"], 6),
-                          "close": round(ex.close, 6), "held_days": k - info["k_index"],
-                          "entry_day": info["entry_day"]},
+                          "close": round(ex.close, 6), "held_bars": k - info["k_index"],
+                          "judge_period": judge_period, "entry_day": info["entry_day"]},
                 ))
             else:
                 still[code] = info
@@ -189,7 +233,8 @@ def vcp_breakout(ctx, top_n: int = 10, position: float = 1.0, min_score: float =
                           "last_contraction": round(st.last_contraction, 6),
                           "vol_ratio": round(st.vol_ratio, 6),
                           "breakout_mult": round(st.breakout_mult, 6),
-                          "stop": round(st.stop, 6), "entry_day": info["entry_day"]},
+                          "stop": round(st.stop, 6), "entry_day": info["entry_day"],
+                          "judge_period": judge_period},
                 ))
         else:
             # 空仓日也要发一条 0 权重登记调仓日

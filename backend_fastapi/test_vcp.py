@@ -203,6 +203,35 @@ class TestVcpStrategy(unittest.TestCase):
     def test_empty_codes(self):
         self.assertEqual(mod.vcp_breakout(base.StrategyContext(codes=[])), [])
 
+    def test_judge_period_param_registered(self):
+        """V4：judge_period 必须是 choice 参数（前端下拉框自动渲染）。"""
+        from strategies.core import registry as _reg
+        rep = _reg.scan()
+        ps = rep["vcp_breakout.py"].get("params", [])
+        jp = next((p for p in ps if p["name"] == "judge_period"), None)
+        self.assertIsNotNone(jp, "judge_period 参数缺失")
+        self.assertEqual(jp["type"], "choice")
+        self.assertEqual(jp["default"], "day")
+        self.assertEqual(jp["choices"], ["day", "week", "month"])
+
+    def test_resample_bars_df_week(self):
+        """data.resample_bars_df：5 根日线合成 1 根周线，OHLC 按周聚合口径。"""
+        from strategies.core import data as _data
+        idx = ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05",
+               "2024-01-08", "2024-01-09", "2024-01-10", "2024-01-11", "2024-01-12"]
+        df = pd.DataFrame({"high": [10, 12, 11, 13, 11, 14, 15, 16, 14, 15],
+                           "low": [9, 10, 9, 10, 9, 12, 13, 14, 12, 13],
+                           "close": [10, 11, 10, 12, 11, 14, 15, 14, 13, 15],
+                           "volume": [100] * 10}, index=idx)
+        wk = _data.resample_bars_df(df, "week")
+        self.assertEqual(len(wk), 2, "两周应合成 2 根周线")
+        self.assertEqual(list(wk.index), ["2024-01-05", "2024-01-12"], "index = 每周最后交易日")
+        self.assertEqual(float(wk.iloc[0]["high"]), 13.0)
+        self.assertEqual(float(wk.iloc[0]["low"]), 9.0)
+        self.assertEqual(float(wk.iloc[0]["close"]), 11.0)
+        self.assertEqual(float(wk.iloc[0]["volume"]), 500.0, "周成交量 = 日线合计")
+        self.assertIs(_data.resample_bars_df(df, "day"), df, "day 档原样返回")
+
 
 if __name__ == "__main__":
     unittest.main()

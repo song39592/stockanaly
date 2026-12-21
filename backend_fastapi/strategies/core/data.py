@@ -234,6 +234,35 @@ def load_bars(codes, start: str | None = None, end: str | None = None,
     return out
 
 
+def resample_bars_df(df: pd.DataFrame, period: str) -> pd.DataFrame:
+    """把策略拉到的**日线 DataFrame** 合成周 / 月（供策略内部判定用，不改变回测频率）。
+
+    ⚠️ 与模块顶部"回测固定日线"不矛盾：本函数只给**策略内部形态判定**用
+    （如 VCP 周线收缩判定），回测引擎仍吃日线、年化仍按 252、T+1 不变。
+    合样逻辑走 `kline_service.resample`（全项目唯一实现，内部 = core/periods），
+    本函数只做 DataFrame ↔ list[dict] 适配，不另写分桶规则。
+
+    `df` index = 交易日字符串（YYYY-MM-DD），列含 high/low/close/volume 等标准列；
+    返回同列集合、index = 每桶最后交易日的周 / 月线 DataFrame。period="day" 原样返回。
+    """
+    period = str(period or "day").strip().lower()
+    if period == "day" or df is None or df.empty:
+        return df
+    bars = []
+    for d, row in df.iterrows():
+        item = {"trade_date": str(d)[:10]}
+        for c in df.columns:
+            v = row[c]
+            item[c] = None if pd.isna(v) else (v.item() if hasattr(v, "item") else v)
+        bars.append(item)
+    out = kline_service.resample(bars, period)
+    if not out:
+        return df.iloc[0:0]
+    index = pd.Index([str(b.get("trade_date"))[:10] for b in out])
+    cols = [c for c in df.columns if c in (out[0] or {})]
+    return pd.DataFrame([{c: b.get(c) for c in cols} for b in out], index=index)
+
+
 # ---- 指数（独立表）---------------------------------------------------
 # 指数**不是股票**：落在独立表 `index_bars`（`bars/indices.db`），code 带市场前缀
 # （sh000001 / sh000852），与个股的 6 位裸数字**永不冲突**
