@@ -130,6 +130,46 @@ class TestMacdDivergenceStrategy(unittest.TestCase):
                          rep["macd_divergence.py"].get("error"))
         self.assertEqual(rep["macd_divergence.py"]["strategy_id"], "macd_divergence")
 
+    def test_new_params_registered(self):
+        """V2：judge_period choice + top_n 下限 0（不限槽位）。"""
+        rep = registry.scan()["macd_divergence.py"]
+        params = {p["name"]: p for p in rep["params"]}
+        jp = params["judge_period"]
+        self.assertEqual(jp["type"], "choice")
+        self.assertEqual(jp["choices"], ["day", "week", "month"])
+        self.assertEqual(params["top_n"]["min"], 0)
+
+    def test_topn_zero_unlimited(self):
+        """top_n=0：所有当日触发候选全买入、按实际持仓数动态等权 Σw=position。"""
+        close, _, _ = _bull_div_series()
+        ctx = base.StrategyContext(codes=["000001", "000002"],
+                                   start="2024-01-01", end="2024-12-31")
+        fake = {"000001": _df(close), "000002": _df(close + 5.0)}
+        with patch.object(mod.data, "load_bars", return_value=fake):
+            sigs = mod.macd_divergence(ctx, top_n=0, cross_lookback=10)
+        buys = [s for s in sigs if s.weight > 0]
+        self.assertTrue(buys)
+        # 两只票都在同一天触发 → 都买入，Σw = position = 1.0，各 0.5
+        day0 = buys[0].time
+        same_day = [s for s in buys if s.time == day0]
+        self.assertEqual(len(same_day), 2, "top_n=0 应不限槽位、两只都买")
+        self.assertAlmostEqual(sum(s.weight for s in same_day), 1.0, places=5)
+
+    def test_judge_period_week_resample(self):
+        """week 档：走合样（交易日轴变周桶），仍能跑通、参数进 meta。"""
+        close, _, _ = _bull_div_series()
+        # 合样后周线需 ≥ MACD 预热(27 根) → 前置一段长上升把序列加长到 ~300 交易日
+        close = np.concatenate([np.linspace(90, 100, 200), close])
+        ctx = base.StrategyContext(codes=["000001"], start="2024-01-01", end="2025-12-31")
+        df = pd.DataFrame({"close": close})
+        # 用真实日期索引（周合样按自然周分桶）
+        df.index = pd.date_range("2024-01-01", periods=len(close), freq="D").strftime("%Y-%m-%d")
+        fake = {"000001": df}
+        with patch.object(mod.data, "load_bars", return_value=fake):
+            week_sigs = mod.macd_divergence(ctx, judge_period="week", cross_lookback=2)
+        self.assertTrue(week_sigs, "周线合样后应至少发出信号（含空仓登记）")
+        self.assertTrue(all(s.meta.get("judge_period") == "week" for s in week_sigs))
+
     def test_contract_and_hold(self):
         """权重契约 + 持有连续性：买入后次日仍持有，掉出显式 0。"""
         close, _, _ = _bull_div_series()

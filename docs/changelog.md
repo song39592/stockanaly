@@ -6,6 +6,15 @@
 
 ### 新增
 
+- **`macd_divergence` V1 → V2（已实现未回测）**：按用户要求加两项并 bump version：
+  ① `judge_period`（day/week/month choice）控制形态判定周期，周/月线走
+  `data.resample_bars_df` → `core/periods` 合样，**回测引擎仍日线**；
+  根数按周期换算（cross_lookback 5→1/1、exit_ma 20→4/3 保底），day 档保持 V1 逐位行为；
+  ② `top_n=0` = 不限槽位（当日触发候选全买、`w=position/持仓数` 动态等权），
+  `top_n>0` 保持固定槽位。14 项单测全绿（新增周期注册 / week 合样 / top_n=0 全买 Σw=1），
+  golden 一致；全量 435 项唯一失败是既存 `test_market_symbol`（`810011`/`810014`），无关。
+  三档同池 A/B + 换池配对未做，观察级、不设默认。详见 `docs/macd-div-proposal.md` §五之一。
+
 - **新增 `macd_divergence` 策略（V1，已实现未回测）**：MACD 底背离抄底，落
   `formulas/macd_div.py`（因果 zigzag 谷 + 背离判定 + 卖出判定纯计算）+
   `strategies/macd_divergence.py`（文件名即 id，version=1；复用 `formulas.macd.macd_series`
