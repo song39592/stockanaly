@@ -2,12 +2,15 @@
 """BOLL 布林带（主图叠加：中轨 / 上轨 / 下轨）。
 
 数据只通过 data.get_ohlcv 获取，本文件不直接碰存储层（见 ARCHITECTURE.md §3）。
+计算已下沉到 `formulas/oscillators.py`（与策略 `mean_revert` 同一份内核）——
+本文件只做展示包装，副图看到的线与策略选股用的数天然一致。
 """
 from __future__ import annotations
 
 import pandas as pd
 
 from .base import indicator, ParamSpec, series_line
+from formulas.oscillators import boll_series
 
 
 @indicator(
@@ -21,11 +24,7 @@ from .base import indicator, ParamSpec, series_line
     ],
 )
 def boll(df: pd.DataFrame, period=20, mult=2.0) -> dict:
-    period = int(period)
-    mid = df["close"].rolling(period).mean()
-    std = df["close"].rolling(period).std(ddof=0)   # 总体标准差（经典布林定义）
-    upper = mid + float(mult) * std
-    lower = mid - float(mult) * std
+    mid, upper, lower = boll_series(df["close"], period, mult)
     return {
         "series": [
             series_line("中轨", mid),

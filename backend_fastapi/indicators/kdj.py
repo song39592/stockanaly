@@ -5,12 +5,15 @@
 
 RSV 窗口由 period 决定（默认 9）；K、D 用固定的 1/3 平滑（2/3 前值 + 1/3 当前），
 与通达信 KDJ 一致：K=2/3·K_pre+1/3·RSV，D=2/3·D_pre+1/3·K，J=3K-2D。
+计算已下沉到 `formulas/oscillators.py`（与策略 `mean_revert` 同一份内核）——
+本文件只做展示包装。
 """
 from __future__ import annotations
 
 import pandas as pd
 
 from .base import indicator, ParamSpec, series_line
+from formulas.oscillators import kdj_series
 
 
 @indicator(
@@ -22,15 +25,7 @@ from .base import indicator, ParamSpec, series_line
 )
 def kdj(df: pd.DataFrame, period=9) -> dict:
     period = int(period)
-    low_n = df["low"].rolling(period).min()
-    high_n = df["high"].rolling(period).max()
-    denom = high_n - low_n
-    rsv = (df["close"] - low_n) / denom * 100.0
-    rsv = rsv.where(denom != 0, 50.0)           # 一字板（高低相等）时 RSV 置 50，避免 0/0
-    # 固定 1/3 平滑（alpha=1/3）对应递推 2/3·前 + 1/3·现；adjust=False 贴合递推定义
-    k = rsv.ewm(alpha=1.0 / 3.0, adjust=False).mean()
-    d = k.ewm(alpha=1.0 / 3.0, adjust=False).mean()
-    j = 3.0 * k - 2.0 * d
+    k, d, j = kdj_series(df["high"], df["low"], df["close"], period)
     return {
         "series": [
             series_line("K", k),

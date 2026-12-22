@@ -19,6 +19,24 @@
 
 ### 新增
 
+- **指标振荡器公式下沉 `formulas/oscillators.py`**：`indicators/boll.py` / `rsi.py` /
+  `kdj.py` 改为只做展示包装，BOLL（rolling mean + std ddof=0）、RSI（Wilder ewm）、
+  KDJ（RSV + 固定 1/3 平滑）三份公式原样搬到内核，与策略 `mean_revert` 共用一份；
+  CCI 经典口径（TP/MA/MD=窗口内绝对偏离均值，MD=0 → NaN）同住该内核（无副图指标）。
+  `python -m indicators.golden` 数值**逐位一致**，无需更新基准；
+  `test_mean_revert.test_kernel_matches_old_inline_bitwise` 锁死逐位一致。
+
+- **`mean_revert` 超卖反弹 V1（已实现未回测）**：P0-2 均值回归，落
+  `strategies/mean_revert.py`（id=文件名、version=1；`signal` choice 四选一：
+  BOLL/RSI/KDJ/CCI）+ `test_mean_revert.py`（13 项全绿）+ `docs/mean-revert-proposal.md`。
+  口径：**超卖后回升穿越阈值才入场**（不是「正在超卖就买」），超买/KDJ 死叉退出，
+  可选 MA200 趋势过滤（默认开，入场需在均线之上、跌破也退出）；组合权重整组重发、
+  ST 前置过滤接入。Candidates 为空时仍走「掉出显式发 weight=0」，避免全部持仓同日
+  退出时卖单丢失（与 `ma_cross` 同一处坑）。golden 一致、约定 5/5；全量 461 项唯一
+  失败是既存 `test_market_symbol`（`810011`/`810014`），无关。
+  **未回测**：四种信号横向对照 + 趋势开关单变量 A/B + 换池 + 打乱排序未做，
+  观察级、不设默认。按 `todo/` 约定删除 P0-2 条目。
+
 - **`ma_cross` 双均线 + 量能过滤 V1（已实现未回测）**：P0-1 趋势跟踪样板，落
   `formulas/ma_cross.py`（金叉/死叉状态、量比与强度纯计算；均线复用
   `formulas.market.moving_average`）+ `strategies/ma_cross.py`（id=文件名、version=1；
