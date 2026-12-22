@@ -19,7 +19,20 @@
 
 ### 新增
 
-- **`bias_revert` BIAS 乖离率回归 V1（已实现未回测）**：P1-2，落
+- **`vol_breakout` 量价突破族 V1（已实现并完成首轮回测）**：P1-1，落
+  `formulas/vol_breakout.py`（四选一纯计算：long_breakout / dryup_breakout /
+  dry_low / vol_rise + 统一状态机；均线复用 `formulas.market.moving_average`）+
+  `strategies/vol_breakout.py`（id=文件名、version=1；组合权重整组重发 + ST 前置过滤）+
+  `test_vol_breakout.py`（11 项全绿）+ `docs/vol-breakout-proposal.md`。
+  口径要点：① 缩量横盘用**固定窗口前高/前低 + 段量萎缩**，不用相邻 high pivot 配对
+  （后者 ceiling 被后续高点覆盖、突破日反无箱体可依，实测踩坑后改）；② 地量地价用
+  「此前窗口内出现过地量地价 + 当日放量反弹」，因反弹日量已放大不再满足地量；
+  ③ 四种信号共用止损/最长持有退出，`vol_rise` 另有放量滞涨退出。
+  golden 一致、约定 5/5；全量 472 项唯一失败是既存 `test_market_symbol`
+  （`810011`/`810014`），无关。**首轮仅 `long_breakout` 已回测**（见分析段与
+  `docs/vol-breakout-report.md`）；其余三档 + 与 VCP 同池对照 + 换池 + 打乱未做，
+  观察级、不设默认。按 `todo/` 约定删除 P1-1 条目。
+- **`bias_revert` BIAS 乖离率回归 V1（已实现并完成首轮回测）**：P1-2，落
   `formulas/bias.py`（BIAS 序列 + 事件驱动状态机，均线复用 `formulas.market.moving_average`）+
   `strategies/bias_revert.py`（id=文件名、version=1；组合权重整组重发 + ST 前置过滤）+
   `test_bias_revert.py`（10 项全绿）+ `docs/bias-revert-proposal.md`。
@@ -31,7 +44,7 @@
   回测后仍须做目标持仓 Jaccard 诊断，不得当独立 alpha 叠加。
   `todo/strategy-candidates.md` 删除 P1-2；`test_bias_revert` 10/10、
   `python -m indicators.golden` 逐位一致、`test_conventions` 5/5 通过。
-  未回测、观察级、不设默认；`docs/README.md` 同步。
+  首轮已回测、观察级、不设默认；`docs/README.md` 同步。
 
 - **P0-1 / P0-2 初版回测报告** `docs/ma-cross-mean-revert-report.md`：只读两份已落盘报告
   （`backtest-ma_cross-20261222-093717`、`backtest-mean_revert-20261222-095535`），未启动回测。
@@ -139,6 +152,18 @@
 
 ### 分析
 
+- **新增 P1-1 量价突破族首轮回测报告 `docs/vol-breakout-report.md`（2026-12-22，1 份）**：
+  只读 `backtest-vol_breakout-20261222-113929.json`（`signal=long_breakout`、同池同区间
+  4025 只/725 日、`spec 2026-12-18.b`/`pool 72a9cf79`、schema `/12`），未启动新回测。
+  2437 笔、夏普 −5.222、回撤 −96.79%、年换手 139.18、成本占初始资金 36.41%、
+  平均持有 1.14 天；三年分段全负。`per_stock` 只留 1000/1625 只、逐票归因不完整；
+  `shares=0` 是平仓后剩余股数字段语义，非放宽口径。
+  ⚠️ 报告初稿曾把 1 日持有归因成「内核 state 逐日重算、退化为次日卖」——已核对源码与
+  独立探针更正：`formulas/vol_breakout.py` 是事件进、止损/`max_hold=20` 出，中间持有 20 日；
+  高换手来自 `strategies/vol_breakout.py` 每日按 `strength` 重排取 `top_n=10`，
+  2413/2437 卖出标为「量价信号退出/跌出前N」。但策略把内核退出与排名退出合并到同一原因，
+  精确拆分需补 `sell_meta.exit_type` 后重跑；11 笔卖出归因串味仍未采信。
+  一个信号一个池、无同参复现/换池/打乱，全部观察级、不设默认；`docs/README.md` 同步。
 - **新增 P1-2 BIAS 乖离率回归首轮回测报告 `docs/bias-revert-report.md`（2026-12-22，1 份）**：
   只读 `backtest-bias_revert-20261222-150841.json`（默认参数 `period=20`/`buy=−0.08`/
   `sell=+0.08`/`trend=yes`、同池同区间 4025 只/725 日、`spec 2026-12-18.b`/
