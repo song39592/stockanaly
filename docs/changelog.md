@@ -19,6 +19,20 @@
 
 ### 新增
 
+- **`bias_revert` BIAS 乖离率回归 V1（已实现未回测）**：P1-2，落
+  `formulas/bias.py`（BIAS 序列 + 事件驱动状态机，均线复用 `formulas.market.moving_average`）+
+  `strategies/bias_revert.py`（id=文件名、version=1；组合权重整组重发 + ST 前置过滤）+
+  `test_bias_revert.py`（10 项全绿）+ `docs/bias-revert-proposal.md`。
+  口径：负乖离 `bias ≤ −8%` 后**回升穿越**才买，正乖离 `bias ≥ +8%` 或跌破 MA200 卖；
+  排序强度 `max(0, −bias)`（负乖离越深越靠前）；`use_trend_filter=yes` 时趋势过滤
+  **同时拦入场与退出**（探针发现初版只拦退出，已修）；`sell_meta.exit_type` 从第一版
+  区分 `kernel_exit` 与 `rank_drop`，避免 P1-1 那种归因混写。
+  与 `mean_revert` 的 BOLL 下轨回升同族：单测验证"有重叠但不是另一份副本"，
+  回测后仍须做目标持仓 Jaccard 诊断，不得当独立 alpha 叠加。
+  `todo/strategy-candidates.md` 删除 P1-2；`test_bias_revert` 10/10、
+  `python -m indicators.golden` 逐位一致、`test_conventions` 5/5 通过。
+  未回测、观察级、不设默认；`docs/README.md` 同步。
+
 - **P0-1 / P0-2 初版回测报告** `docs/ma-cross-mean-revert-report.md`：只读两份已落盘报告
   （`backtest-ma_cross-20261222-093717`、`backtest-mean_revert-20261222-095535`），未启动回测。
   同池同区间（4025 只、725 日、`spec 2026-12-18.b`/`173de8d0`、`pool 72a9cf79`、schema `/12`），
@@ -124,6 +138,20 @@
   关门槛与基线逐位一致、注册校验、默认门槛锁定 −140。
 
 ### 分析
+
+- **新增 P1-2 BIAS 乖离率回归首轮回测报告 `docs/bias-revert-report.md`（2026-12-22，1 份）**：
+  只读 `backtest-bias_revert-20261222-150841.json`（默认参数 `period=20`/`buy=−0.08`/
+  `sell=+0.08`/`trend=yes`、同池同区间 4025 只/725 日、`spec 2026-12-18.b`/
+  `pool 72a9cf79`、schema `/12`），未启动新回测。2630 笔、夏普 −1.082、回撤 −46.03%、
+  年换手 78.88、成本占初始资金 46.60%、平均持有 2.68 天；胜率 50.6% 却亏损，
+  profit factor 0.777。阶段拆分：2024 −14.81%、2025 +2.45%（大幅跑输基准 +35.78%）、
+  2026 −36.97%。`per_stock` 只留 1000/1356 只、逐票归因不完整；12 笔区间末未平仓，
+  `shares=0` 2618/2630 非放宽口径。
+  **`exit_type` 从第一版就拆开，直接定位到问题**：292 笔 `kernel_exit`（正乖离/跌破 MA200）
+  亏 72782（胜率 4.8%、均值 −6.81%），2307 笔 `rank_drop` 反赚 30174——亏损来自退出规则，
+  不是 `top_n` churn；但 `kernel_exit` 仍合写两种原因，需再拆 `bias_take/trend_break`。
+  与 `mean_revert` 入场事件重叠 0/2639，但后者仅 9 笔，**不能据此判定独立**。
+  一份报告一组参数、无同参复现/换池/打乱，全部观察级、不设默认；`docs/README.md` 同步。
 
 - **新增 MACD 背离回测报告 `docs/macd-divergence-report.md`（2026-12-21，4 份）**：
   磁盘实际 4 份（用户说 3 份；V1 `160240` + V2 day `170302`/week `171047`/month `171320`），
