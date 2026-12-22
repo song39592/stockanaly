@@ -19,6 +19,18 @@
 
 ### 新增
 
+- **`ma_cross` 双均线 + 量能过滤 V1（已实现未回测）**：P0-1 趋势跟踪样板，落
+  `formulas/ma_cross.py`（金叉/死叉状态、量比与强度纯计算；均线复用
+  `formulas.market.moving_average`）+ `strategies/ma_cross.py`（id=文件名、version=1；
+  组合权重、整组重发、ST 前置过滤）+ `test_ma_cross.py`（11 项全绿）+
+  `docs/ma-cross-proposal.md`。口径：金叉进、死叉出、中间持有不每日重选；
+  **放量确认（vol>1.5×MA20）与 MA200 趋势过滤只作用于入场**（默认量能开、趋势关），
+  过滤不通过的金叉等下一次；已建仓票不受过滤影响，跌出前 N 或死叉才显式发 weight=0。
+  实现时避开「全部持仓同日退出、候选为空提前 continue 导致 weight=0 发不出」的坑
+  （`macd.py` 同类问题未修、不在本次范围）。单测 11/11、约定 5/5、golden 一致；
+  全量 448 项唯一失败是既存 `test_market_symbol`（`810011`/`810014`），无关。
+  **未回测**：同池量能 A/B + 换池配对 + 打乱排序未做，观察级、不设默认。
+
 - **`macd_divergence` V1 → V2（已实现未回测）**：按用户要求加两项并 bump version：
   ① `judge_period`（day/week/month choice）控制形态判定周期，周/月线走
   `data.resample_bars_df` → `core/periods` 合样，**回测引擎仍日线**；
