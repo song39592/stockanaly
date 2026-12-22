@@ -16,6 +16,9 @@
 | `vcp-report.md` | **VCP 回测报告分析**（2026-12-21，7 份；V1→V2 持有逻辑修复 / V3 顺序调整本池无差异 / V4 周档 24 笔夏普 −0.515 / 月档 0 笔是「无信号」非故障；单池少样本，观察级，换池+打乱未做） | 现行 |
 | `macd-div-proposal.md` | `macd_divergence` 策略方案与实现（2026-12-21，V2 已实现；因果 zigzag 谷 + 价格新低而 DIF 抬高 + 零轴下 + 金叉确认；持有到止损/死叉/均线；V2 加日/周/月判定周期 + top_n=0 不限槽位；纯技术，不做共振/级别） | 现行 |
 | `macd-divergence-report.md` | **MACD 背离回测报告分析**（2026-12-21，4 份：V1 + V2 day/week/month 同池；全部负夏普跑输基准；V2 day 最差 −2.230、止损退出四份皆亏、死叉 V1 正 V2 负；2026 共同恶化；单组观察级，换池+打乱+单变量 A/B 未做） | 现行 |
+| `ma-cross-proposal.md` | `ma_cross` 双均线+量能过滤方案与实现取证（2026-12-22，V1 已实现未回测；金叉进/死叉出、放量确认只作用于入场、可选 MA200 趋势过滤；组合权重 + ST 前置过滤；观察级、不设默认） | 现行 |
+| `mean-revert-proposal.md` | `mean_revert` 超卖反弹方案（2026-12-22，V1 已实现未回测；BOLL/RSI/KDJ/CCI 四选一，超卖后回升穿越才入场、超买/死叉退出、可选 MA200 趋势过滤；三指标公式下沉 `formulas/oscillators.py`，golden 逐位一致；观察级、不设默认） | 现行 |
+| `ma-cross-mean-revert-report.md` | **P0-1/P0-2 初版回测报告**（2026-12-22，各 1 份同池同区间：双均线 1039 笔夏普 −3.451、成本占初始资金 16.31%；RSI 超卖反弹 9 笔夏普 +0.126、回撤 −44.24%；非单变量 A/B，观察级、不设默认） | 现行 |
 | `engineering-standards.md` | 技术规范展开版 | 现行 |
 | `changelog.md` | 变更流水（只追加） | 现行 |
 | `CONTRIBUTING.md` | 贡献指南 | 现行 |
@@ -61,3 +64,8 @@
 - 改本文档表里的任何一行，都要同步 `.codebuddy/rules/` 里的指针
   （**同一事实只有一处权威**，指针失效 = 事实漂移）。
 - 改完跑 `scripts/check-docs.ps1`（退出码 0 = 通过）。
+
+## 五、待办位置（`todo/`）
+
+- 待办在仓库根 `todo/`（`backlog.md` 为总清单；候选策略清单 `strategy-candidates.md`），
+  不在本目录。按 `todo/` 约定：做完一条直接删除，完成记录写进 `docs/changelog.md`。

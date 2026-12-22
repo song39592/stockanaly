@@ -2,12 +2,15 @@
 """RSI（下方副图，摆动类）。
 
 数据只通过 data.get_ohlcv 获取，本文件不直接碰存储层（见 ARCHITECTURE.md §3）。
+计算已下沉到 `formulas/oscillators.py`（与策略 `mean_revert` 同一份内核）——
+本文件只做展示包装。
 """
 from __future__ import annotations
 
 import pandas as pd
 
 from .base import indicator, ParamSpec, series_line
+from formulas.oscillators import rsi_series
 
 
 @indicator(
@@ -19,13 +22,5 @@ from .base import indicator, ParamSpec, series_line
 )
 def rsi(df: pd.DataFrame, period=14) -> dict:
     period = int(period)
-    close = df["close"]
-    delta = close.diff()
-    gain = delta.where(delta > 0, 0.0)
-    loss = -delta.where(delta < 0, 0.0)
-    # Wilder 平滑（alpha = 1/period）
-    avg_gain = gain.ewm(alpha=1 / period, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1 / period, adjust=False).mean()
-    rs = avg_gain / avg_loss
-    rsi_vals = 100 - 100 / (1 + rs)
+    rsi_vals = rsi_series(df["close"], period)
     return {"series": [series_line(f"RSI{period}", rsi_vals)]}
