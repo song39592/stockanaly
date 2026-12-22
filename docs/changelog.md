@@ -19,6 +19,15 @@
 
 ### 新增
 
+- **P0-1 / P0-2 初版回测报告** `docs/ma-cross-mean-revert-report.md`：只读两份已落盘报告
+  （`backtest-ma_cross-20261222-093717`、`backtest-mean_revert-20261222-095535`），未启动回测。
+  同池同区间（4025 只、725 日、`spec 2026-12-18.b`/`173de8d0`、`pool 72a9cf79`、schema `/12`），
+  但策略逻辑与参数全不同 → **非单变量 A/B，全部观察级、不设默认**。
+  `ma_cross`：1039 笔、夏普 −3.451、回撤 −85.07%、成本占初始资金 16.31%（最低佣金占七成）、
+  三年每年负；`mean_revert`：9 笔、夏普 +0.126、回撤 −44.24%、2025 单年 +35.66% 后转负，
+  样本远低于事件驱动下限。附阶段拆分、逐笔集中度与「shares=0 是平仓后剩余股数」自查结论；
+  下一步先做量能/趋势开关单变量 A/B、换池配对与打乱排序，并核对 70 笔卖出归因串味。
+
 - **指标振荡器公式下沉 `formulas/oscillators.py`**：`indicators/boll.py` / `rsi.py` /
   `kdj.py` 改为只做展示包装，BOLL（rolling mean + std ddof=0）、RSI（Wilder ewm）、
   KDJ（RSV + 固定 1/3 平滑）三份公式原样搬到内核，与策略 `mean_revert` 共用一份；
