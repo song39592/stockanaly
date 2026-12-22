@@ -98,6 +98,36 @@ def moving_average(close: pd.Series, period: int) -> pd.Series:
     return s.rolling(p, min_periods=p).mean()
 
 
+def _numeric(obj, name: str):
+    """把 Series / DataFrame / 序列统一成数值型，脏值转 NaN。"""
+    if isinstance(obj, pd.DataFrame):
+        return obj.apply(pd.to_numeric, errors="coerce")
+    if isinstance(obj, pd.Series):
+        return pd.to_numeric(obj, errors="coerce")
+    return pd.Series(obj, name=name).apply(pd.to_numeric, errors="coerce")
+
+
+def vwap_series(high, low, close, volume, amount=None):
+    """当日成交均价（元/股）—— **唯一口径**，指标与策略共用。
+
+    `volume` 单位是手，故 `VWAP = amount / (volume × 100)`；
+    `amount` 缺失 / ≤0 / 量为 0 时回落经典近似 `(H+L+C)/3`（不猜、不填 0）。
+    同时支持 Series 与 DataFrame（面板按列对齐），故 `indicators/data.py` 与
+    `formulas/alpha191.py` 都调这里，不在各自文件复制一份公式。
+    """
+    h = _numeric(high, "high")
+    l = _numeric(low, "low")
+    c = _numeric(close, "close")
+    approx = (h + l + c) / 3.0
+    vol = _numeric(volume, "volume") * 100.0
+    if amount is None:
+        return approx
+    amt = _numeric(amount, "amount")
+    price = (amt / vol).where(vol > 0)
+    price = price.where(price > 0)
+    return price.fillna(approx)
+
+
 def trend_state(close: pd.Series, period: int, lag: int = 1) -> np.ndarray:
     """**无前视**的趋势判定：决策日 t 只用 ≤ t-1 的信息。
 
