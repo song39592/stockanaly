@@ -704,7 +704,9 @@ private void StRefreshCurStrategy()
             _stTakeProfitEnabled.Text = "止盈";
             _stTakeProfitEnabled.Checked = true;
             _stTakeProfitEnabled.CheckedChanged += delegate { StSyncSellExitControls(); };
-            _stTakeProfitPct = new WheelValueBox(5m, 100m, 5m, 10m);
+            // 止盈上限 500%（步进 5%）：100% 封顶时看不到翻倍后收益曲线的拐点；
+            // 后端无上界（只校验有限正数），这里放开即可；止损仍维持 100%。
+            _stTakeProfitPct = new WheelValueBox(5m, 500m, 5m, 10m);
             _stTakeProfitPct.Width = 70;
             _stStopLossEnabled = new CheckBox();
             _stStopLossEnabled.Text = "止损";
