@@ -37,6 +37,7 @@ import numpy as np
 import pandas as pd
 import price_store          # 仅用于读股本（share_capital），K 线本身走 kline_service
 from core.bars_schema import STANDARD_BAR_COLUMNS, adjust_price_scaled_columns
+from formulas.market import vwap_series
 from periods import normalize
 
 _MIN_ROWS = 2  # 少于此行数视为数据不足，技术指标无法计算
@@ -160,16 +161,8 @@ def get_vwap(code: str, start=None, end=None, adjust: str = "qfq",
     成交额缺失或为 0 时回落到经典近似 (H+L+C)/3（筹码分布用它做三角形分布的峰值位）。
     """
     df = _raw(code, start, end, adjust, period=period)
-    vol = df["volume"].astype(float) * 100.0          # 手 → 股
-    if "amount" in df.columns:
-        amount = pd.to_numeric(df["amount"], errors="coerce")
-        price = (amount / vol).where(vol > 0)
-    else:
-        price = pd.Series(float("nan"), index=df.index)
-    approx = (df["high"].astype(float) + df["low"].astype(float)
-              + df["close"].astype(float)) / 3.0
-    price = price.where(price > 0, approx)
-    return price.fillna(approx)
+    amount = df["amount"] if "amount" in df.columns else None
+    return vwap_series(df["high"], df["low"], df["close"], df["volume"], amount)
 
 
 # --------------------------------------------------------------------------- #

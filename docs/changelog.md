@@ -19,6 +19,21 @@
 
 ### 新增
 
+- **`alpha191_topn` Alpha191 价量因子 TopN V1（已实现并完成首轮回测）**：P2-1，落
+  `formulas/alpha191.py`（四因子 045/043/016/052 + 横截面百分位 rank + 等权合成）+
+  `strategies/alpha191_topn.py`（TopN 滞回 + 全量重发 + ST 前置过滤 + 退出类型落痕）+
+  `test_alpha191_topn.py`（11 项全绿）+ `docs/alpha191-proposal.md`。
+  VWAP 口径下沉到 `formulas/market.py::vwap_series`，`indicators/data.py::get_vwap`
+  改调同一函数，`python -m indicators.golden` 逐位一致——不在策略里另抄一份。
+  因子原文经 JoinQuant / BigQuant 交叉核对：`RANK` 为当日横截面百分位，
+  `CORR/TSMAX/MEAN/SUM` 为逐票时间序列；`alpha_045` 需 150 日均量 + 15 日相关，
+  预热期较长。Top12 进、Top36 出（退出线倍数可调）；**老持仓先占槽**，
+  剩余槽位才给排名更好的新候选，避免滞回被新票挤成每日重排。
+  `factor` choice 支持单因子诊断；`sell_meta.exit_type` 区分
+  `factor_drop`（超退出线）与 `cap_drop`（槽位不足）。
+  `todo/strategy-candidates.md` 删除 P2-1；11 项单测、golden 逐位一致、
+  `test_conventions` 5/5 通过。首轮已回测、观察级、不设默认；`docs/README.md` 同步。
+
 - **`vol_breakout` 量价突破族 V1（已实现并完成首轮回测）**：P1-1，落
   `formulas/vol_breakout.py`（四选一纯计算：long_breakout / dryup_breakout /
   dry_low / vol_rise + 统一状态机；均线复用 `formulas.market.moving_average`）+
@@ -151,6 +166,21 @@
   关门槛与基线逐位一致、注册校验、默认门槛锁定 −140。
 
 ### 分析
+
+- **新增 P2-1 Alpha191 价量因子 TopN 首轮回测报告 `docs/alpha191-report.md`（2026-12-22，1 份）**：
+  只读 `backtest-alpha191_topn-20261222-161429.json`（`factor=all`、`top_n=12`、
+  `exit_mult=3`、`rebalance=1`，同池同区间 4025 只/725 日、`spec 2026-12-18.b`/
+  `pool 72a9cf79`、schema `/12`），未启动新回测。1953 笔、夏普 −4.432、回撤 −92.69%、
+  年换手 100.55、成本占初始资金 34.24%、平均持有 2.29 天；胜率 28.0%、
+  profit factor 0.508、期望 −1.47%/笔。阶段拆分三年全负（2024 −62.71%、
+  2025 −68.08% 且基准 +35.78%、2026 −38.51%）。
+  `data_errors` 非空：固定预热 `need=167` 使 23 只短历史票被跳过（实际约 4002 只入池）；
+  `per_stock` 只留 1000/1076；现金约束 4+7 次、异动拦截 88 次、27 条警告。
+  `exit_type` 落痕显示 1901 笔 `factor_drop` 亏 87999（约占总亏损 95%），
+  `cap_drop` 为 0——老持仓先占槽生效，但退出线太紧、持仓 2.28 天即被排名换掉；
+  28 笔卖出归因串味未采信。TODO 要求的 IC/分层诊断未做，直接回测不能当因子有效性证据。
+  一份报告一组参数、无单因子对照/同参复现/换池/打乱，全部观察级、不设默认；
+  `docs/README.md` 同步。
 
 - **新增 P1-1 量价突破族首轮回测报告 `docs/vol-breakout-report.md`（2026-12-22，1 份）**：
   只读 `backtest-vol_breakout-20261222-113929.json`（`signal=long_breakout`、同池同区间
