@@ -19,6 +19,20 @@
 
 ### 新增
 
+- **`rpv_topn` RPV 价量相关性因子 TopN V1（已实现未回测）**：P2-2，落
+  `formulas/rpv.py`（20 日滚动 `CCOIV`=日内涨跌 vs 日内量、`COV`=隔夜涨跌 vs 昨日量，
+  各自横截面 z 标准化相减得 `RPV=z(CCOIV)−z(COV)`；打分 `RANK(−RPV)`，越小越靠前）+
+  `strategies/rpv_topn.py`（id=文件名、version=1；默认 Top10/Top30 出/rebalance=20/window=20）+
+  `test_rpv_topn.py`（8 项全绿）+ `docs/rpv-proposal.md`。
+  **共用骨架收敛**：从 `alpha191_topn.py` 抽出 `strategies/core/topn.py::topn_rebalance_signals`
+  （排序、ST 前置过滤、老持仓先占槽滞回、整组重发、exit_type 落痕、checkpoint），
+  `alpha191_topn` 改为调用它（行为不变，版本维持 1）；滚动相关 / 横截面 rank /
+  z 标准化 / 面板抽取统一收敛到 `formulas/panel.py`（`alpha191.py` 与 `rpv.py` 共用）。
+  日线近似显式声明：无开盘集合竞价换手率（日内量用全天量）、无流通股本表（量代换手率）、
+  无分钟数据（不做 SRV 聪明版）、无 PIT 市值（不做中性化）；预热只需 `window+2`（默认 22 根），
+  不像 Alpha191 固定 167 根。研报多空对冲收益不得当本项目预期，未做 IC/分层与回测，
+  观察级、不设默认；`todo/strategy-candidates.md` 删除 P2-2，`docs/README.md` 同步。
+
 - **`alpha191_topn` Alpha191 价量因子 TopN V1（已实现并完成首轮回测）**：P2-1，落
   `formulas/alpha191.py`（四因子 045/043/016/052 + 横截面百分位 rank + 等权合成）+
   `strategies/alpha191_topn.py`（TopN 滞回 + 全量重发 + ST 前置过滤 + 退出类型落痕）+
@@ -166,6 +180,21 @@
   关门槛与基线逐位一致、注册校验、默认门槛锁定 −140。
 
 ### 分析
+
+- **新增 P2-2 RPV 价量相关性 TopN 首轮回测报告 `docs/rpv-report.md`（2026-12-23，1 份）**：
+  只读 `backtest-rpv_topn-20261223-091651.json`（`top_n=10, exit_mult=3, rebalance=20,
+  window=20, position=1`，4026 只/724 日 `2023-12-23~2026-12-23`，
+  `spec 2026-12-18.b`/`173de8d0`/`pool 035b0cac`、schema `/12`），未启动新回测。
+  327 笔有效交易、总收益 +17.02%、年化 +5.62%、夏普 0.336、回撤 −27.07%、
+  年换手 25.65、成本占初始资金 18.77%（最低佣金占成本 39.3%，年拖累 6.53%）、
+  Alpha 0.049 / Beta 0.62 / IR 0.084；基准 +27.79%。阶段拆分：2025 全年
+  +26.68%（夏普 1.181）独撑，2024 −0.90%、2026 −15.20% 且上下半年全负。
+  326 笔 `factor_drop` / `cap_drop=0`，平均持有 20.0 天；逐票 Top5 贡献
+  +20,908.51（净利的 122.9%），剔前 5 大盈利票后转负。`data_errors` 空、
+  `build_failures=0`、仅 2 次跌停延卖；但 `bad_price_data` 屏蔽 12 个 >50% 异常价点，
+  需刷新复权因子后重跑。无同口径同区间对照；与 Alpha191 报告差 1 天/1 只，不可直接比。
+  IC/分层与三道闸（复现/换池/打乱）未做，观察级、不设默认；`docs/README.md` 与
+  `docs/rpv-proposal.md` 状态同步。
 
 - **新增 P2-1 Alpha191 价量因子 TopN 首轮回测报告 `docs/alpha191-report.md`（2026-12-22，1 份）**：
   只读 `backtest-alpha191_topn-20261222-161429.json`（`factor=all`、`top_n=12`、
