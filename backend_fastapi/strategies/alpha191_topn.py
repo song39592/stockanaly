@@ -2,8 +2,8 @@
 """P2-1 Alpha191 价量因子 TopN 选股（日频横截面多因子）。
 
 收盘后按四因子横截面百分位排名等权合成 score，进入 Top12 买、
-跌出 Top36 卖（滞回降换手）；组合构建沿用 `rps_score.py` 的
-「自己维护 held + 完整目标组合 + 掉出显式发 0」契约。
+跌出 Top36 卖（滞回降换手）；组合构建与 ST 前置过滤统一复用
+`strategies/core/topn.py::topn_rebalance_signals`（P2-2 抽取，行为不变）。
 
 纯计算统一走 `formulas/alpha191.py`（含 VWAP 单一来源 `formulas.market.vwap_series`），
 本文件不写因子公式副本。ST 前置过滤只作用于新买入候选，已持有票戴帽不被强制卖出。
@@ -11,21 +11,14 @@
 """
 from __future__ import annotations
 
-import math
-
-from .core.base import strategy, ParamSpec, Signal, checkpoint
+from .core.base import strategy, ParamSpec
 from .core import data
-from .core.st_filter import filter_buy_codes, st_buy_mask
+from .core.topn import topn_rebalance_signals
 from formulas.alpha191 import FACTORS, alpha191_scores
 
 
 _FACTOR_CHOICES = ["all", *FACTORS]
 _FIELDS = ["open", "high", "low", "close", "volume", "amount"]
-
-
-def _f(value) -> float:
-    v = float(value)
-    return round(v, 6) if math.isfinite(v) else 0.0
 
 
 @strategy(
@@ -58,7 +51,7 @@ def alpha191_topn(ctx, top_n: int = 12, exit_mult: int = 3,
     if f not in _FACTOR_CHOICES:
         raise ValueError(f"未知 Alpha191 因子: {factor}")
     top_n = max(1, int(top_n))
-    exit_rank = top_n * max(1, int(exit_mult))
+    exit_mult = max(1, int(exit_mult))
     pos = min(1.0, max(0.0, float(position)))
     rebalance = max(1, int(rebalance))
     # alpha_045 需 150 日均量 + 15 日相关；统一预热，单因子也不缩水。
@@ -88,70 +81,10 @@ def alpha191_topn(ctx, top_n: int = 12, exit_mult: int = 3,
     scores.index = [str(d)[:10] for d in scores.index]
     scores = scores.reindex(days)
 
-    cols = list(usable.keys())
-    code_index = {code: i for i, code in enumerate(cols)}
-    st_mask = st_buy_mask(ctx, days, cols)
-
-    signals: list[Signal] = []
-    held: set[str] = set()
-    rb_counter = 0
-
-    for t, day in enumerate(days):
-        if ctx.start and day < str(ctx.start)[:10]:
-            continue
-        if ctx.end and day > str(ctx.end)[:10]:
-            continue
-        rb_counter += 1
-        if (rb_counter - 1) % rebalance != 0:
-            continue
-        checkpoint()
-
-        row = scores.iloc[t].dropna()
-        ranked = list(row.sort_values(ascending=False, kind="stable").index)
-        rank_of = {code: i + 1 for i, code in enumerate(ranked)}
-
-        # 新买入候选只取 TopN，且在排名/截断前做 ST 前置过滤
-        new_candidates = [c for c in ranked[:top_n] if c not in held]
-        new_candidates = filter_buy_codes(ctx, new_candidates, st_mask, t,
-                                          code_index, held)
-
-        # 老持仓跌出 TopN×退出倍数才卖；仍在退出线内的先保留
-        keep = sorted((c for c in held if rank_of.get(c, 10 ** 9) <= exit_rank),
-                      key=lambda c: rank_of.get(c, 10 ** 9))
-        new_ordered = sorted(new_candidates,
-                             key=lambda c: rank_of.get(c, 10 ** 9))
-        # 滞回的关键：老持仓先占槽，新候选只抢剩余槽位；否则排名稍差的老票
-        # 每天都会被更好的新票挤掉，TopN×退出倍数形同虚设。
-        if len(keep) >= top_n:
-            target = keep[:top_n]
-        else:
-            target = keep + new_ordered[:top_n - len(keep)]
-        target_set = set(target)
-
-        if target_set == held:
-            continue
-
-        for code in sorted(held - target_set):
-            rank = rank_of.get(code, 0)
-            exit_type = "factor_drop" if rank == 0 or rank > exit_rank else "cap_drop"
-            signals.append(Signal(
-                code=code, time=day, weight=0.0,
-                reason=f"Alpha191 {exit_type}",
-                meta={"dropped": 1, "exit_type": exit_type, "rank": rank,
-                      "alpha191": 1}))
-
-        w = (pos / len(target_set)) if target_set else 0.0
-        for code in sorted(target_set):
-            rank = rank_of.get(code, 0)
-            score = float(row.get(code, float("nan")))
-            signals.append(Signal(
-                code=code, time=day, weight=w,
-                reason=f"Alpha191评分{score:.4f}·排名{rank}",
-                meta={"score": _f(score), "rank": rank, "factor": f,
-                      "alpha191": 1}))
-        held = target_set
-
-    return signals
+    return topn_rebalance_signals(
+        ctx, days=days, scores=scores, top_n=top_n, exit_mult=exit_mult,
+        position=pos, rebalance=rebalance, tag="Alpha191",
+        common_meta={"alpha191": 1}, score_meta={"factor": f})
 
 
 __all__ = ["alpha191_topn"]

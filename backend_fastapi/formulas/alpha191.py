@@ -29,24 +29,11 @@ import numpy as np
 import pandas as pd
 
 from .market import vwap_series
+from .panel import (cross_rank, panel_from_bars as _panel,
+                    ts_corr as _ts_corr)
 
 
 FACTORS = ("alpha_045", "alpha_043", "alpha_016", "alpha_052")
-
-
-def cross_rank(frame: pd.DataFrame) -> pd.DataFrame:
-    """当日横截面百分位排名（0~1）；NaN 不参与排名、仍返回 NaN。"""
-    return frame.rank(axis=1, pct=True)
-
-
-def _ts_corr(a: pd.DataFrame, b: pd.DataFrame, window: int) -> pd.DataFrame:
-    """逐票时间序列滚动 Pearson（按列对齐）；分母为 0 → NaN。"""
-    w = max(2, int(window))
-    cov = a.rolling(w, min_periods=w).cov(b)
-    sa = a.rolling(w, min_periods=w).std()
-    sb = b.rolling(w, min_periods=w).std()
-    denom = (sa * sb).replace(0, np.nan)
-    return cov / denom
 
 
 def alpha043(close: pd.DataFrame, volume: pd.DataFrame,
@@ -98,13 +85,6 @@ def alpha052(high: pd.DataFrame, low: pd.DataFrame, close: pd.DataFrame, *,
     num = up.rolling(w, min_periods=w).sum()
     den = down.rolling(w, min_periods=w).sum().replace(0, np.nan)
     return (num / den) * 100.0
-
-
-def _panel(bars: dict, field: str) -> pd.DataFrame:
-    """从 `{code: DataFrame}` 抽出同一字段的日期×代码面板。"""
-    series = {str(code): df[field] for code, df in bars.items()
-              if df is not None and not getattr(df, "empty", True) and field in df.columns}
-    return pd.DataFrame(series).sort_index()
 
 
 def alpha191_scores(bars: dict, *, factor: str = "all",
