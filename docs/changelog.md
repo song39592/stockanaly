@@ -19,6 +19,23 @@
 
 ### 新增
 
+- **P3-1 `dmi_adx` / `sar_flip` / `turtle_breakout` 三套趋势信号层 V1（已实现未回测）**：
+  先落方案 `docs/dmi-sar-turtle-proposal.md`，再下沉三份中立纯计算内核（单一来源）：
+  `formulas/atr.py`（TR + Wilder RMA 平滑 + `atr_wilder`）、`formulas/dmi.py`
+  （+DM/−DM/+DI/−DI/DX/ADX，ADX 首个有效下标 `2p−2`）、`formulas/sar.py`
+  （Wilder 抛物线 SAR，区分当日生效 `sar` 与次日生效 `sar_next`、AF 上限）。
+  从 `strategies/ma_cross.py` 抽出 `strategies/core/state_portfolio.py`
+  （`build_state_matrices` + `state_portfolio_signals`：统一交易日轴、ST 前置过滤、
+  整组重发、掉出显式发 0；`ma_cross` 改为调用它、行为逐位不变、版本维持 1）。
+  三套策略 `version=1`、category=趋势、id=文件名、固定等权、ST 前置过滤：
+  `dmi_adx`（+DI>−DI 且 ADX>阈值并上升进、`+DI<−DI` 或破阈值出，ADX 排序）、
+  `sar_flip`（升态买/降态卖，离 SAR 距离排序）、`turtle_breakout`（前 N 日高进 /
+  前 M 日低出，**ATR 仅用于突破强度排序与 meta，不做 ATR 仓位**）。
+  `test_dmi_sar_turtle.py`（14 项，含 TR/Wilder/DMI/SAR 手算对拍与共用骨架一致性）+
+  `test_ma_cross` 11/11、`indicators.golden` 逐位一致、`test_conventions` 5/5；
+  全量 510 项唯一失败是既存 `test_market_symbol`（`810011`/`810014`），无关。
+  `todo/strategy-candidates.md` 删除 P3-1，观察级、不设默认；`docs/README.md` 同步。
+
 - **`rpv_topn` RPV 价量相关性因子 TopN V1（已实现未回测）**：P2-2，落
   `formulas/rpv.py`（20 日滚动 `CCOIV`=日内涨跌 vs 日内量、`COV`=隔夜涨跌 vs 昨日量，
   各自横截面 z 标准化相减得 `RPV=z(CCOIV)−z(COV)`；打分 `RANK(−RPV)`，越小越靠前）+
@@ -180,6 +197,22 @@
   关门槛与基线逐位一致、注册校验、默认门槛锁定 −140。
 
 ### 分析
+
+- **新增 P3-1 DMI/ADX 趋势确认首轮回测报告 `docs/dmi-adx-report.md`（2026-12-23，1 份）**：
+  只读 `backtest-dmi_adx-20261223-103856.json`（`period=14, adx_min=20, top_n=20,
+  position=1`，4026 只/724 日 `2023-12-23~2026-12-23`，与 `rpv_topn` 同
+  `spec 2026-12-18.b`/`173de8d0`/`pool 035b0cac`、同费率与基准），未启动新回测。
+  1041 笔有效交易、总收益 −61.84%、年化 −28.49%、夏普 −1.570、回撤 −64.62%
+  （2026-12-16 期末仍在谷底）、年换手 33.29、成本占初始资金 20.50%（最低佣金占
+  57.8%）、平均持有 7.70 天、Alpha −0.339 / Beta 0.333 / IR −1.562；
+  等权全池基准 +27.79%。**三年、六个半年全部为负**，2025 全池 +35.76% 时本策略
+  仍亏 −21.96%。归因排除集中度事故（Top5 盈利仅 +14,522、Bottom5 仅 −8,417、
+  交易胜率 31.70% → 普遍性负期望）与纯费用问题（回加成本仍深度亏损）；
+  `data_errors` 空、`build_failures=149/149`（abnormal 114 + limit_up 35）未截断、
+  `tradable_ratio=1.0`；但 12 个 >50% 异常价点待刷新复权，`sell_meta.exit_type`
+  全 None 为归因盲点。同口径仅 RPV 一份（每类 1 份，只作这一组观察）；
+  `sar_flip` / `turtle_breakout` 尚无回测。观察级、不设默认；`docs/README.md`
+  与 `docs/dmi-sar-turtle-proposal.md` 状态同步。
 
 - **新增 P2-2 RPV 价量相关性 TopN 首轮回测报告 `docs/rpv-report.md`（2026-12-23，1 份）**：
   只读 `backtest-rpv_topn-20261223-091651.json`（`top_n=10, exit_mult=3, rebalance=20,
