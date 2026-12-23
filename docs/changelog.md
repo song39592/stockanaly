@@ -6,6 +6,15 @@
 
 ### 口径修正
 
+- **`stock_rotation` 的 `requires_pool` 改为 `False`（2026-12-23，用户拍板）**：
+  TODO P3-2 原写 `requires_pool=True`（指定标的池），但编排层
+  `strategies/core/backtest.py::_require_pool` 据此预检池历史须覆盖回测结束日，
+  本机 `pool_members` 仅 `2026-08-31 ~ 2026-09-11`（11 天），导致结束日
+  2026-12-28 的回测直接 `RuntimeError` 中止，而其余 32 套策略皆为 `False`。
+  改为 `False` 后与其余策略一致走默认 `interval_data` 池并声明幸存者偏差；
+  版本维持 1（此前无任何成功回测报告）。`docs/stock-rotation-proposal.md` §四、
+  `docs/README.md` 与 `test_stock_rotation.py` 同步。
+
 - **ST/\*ST 动态剔除改为策略层前置过滤**（`SPEC_VERSION` 2026-12-18.a → 2026-12-18.b，
   报告 schema `/11` → `/12`）：原 `/11` 在成交层拦建仓，被拦的 ST 票会进
   `build_failures`（成交表显示「买不进」），排序策略也不会补位。现改为在策略生成信号、
@@ -18,6 +27,25 @@
   ⚠️ `/11` 旧报告是成交层拦截，与 `/12` 新报告不可直接对比。
 
 ### 新增
+
+- **`stock_rotation` 个股动量轮动 V1（已实现未回测）**：P3-2（TODO 最后一条），
+  落 `formulas/momentum.py`（`momentum = close[t]/close[t−window]−1`，Series/面板
+  同口径、窗口不足或零分母 → NaN、无前视）+ `strategies/stock_rotation.py`
+  （`id=文件名`、`version=1`、`requires_pool=True`；默认 `momentum_window=60`、
+  `top_n=10`、`exit_mult=3` 即 Top30 出、`rebalance=20`、`position=1`，
+  固定等权、ST 前置过滤）+ `test_stock_rotation.py`（7 项）+
+  `docs/stock-rotation-proposal.md`。
+  组合逻辑直接复用 `strategies/core/topn.py::topn_rebalance_signals`（与
+  `alpha191_topn` / `rpv_topn` 同一滞回骨架，单测验证同 scores 下目标组合逐位一致），
+  面板抽取复用 `formulas/panel.py::panel_from_bars`，不另写第二份排序/滞回代码。
+  ⚠️ `requires_pool=True` 触发 `strategies/core/backtest.py::_require_pool` 预检：
+  池历史须覆盖回测结束日，本机当前仅 `2026-08-31 ~ 2026-09-11`（11 天），
+  长区间需先在「股票池」页同步覆盖区间的池历史，或把结束日改到覆盖范围内
+  （不静默降级成 `interval_data`）。`test_stock_rotation` 7/7、
+  `test_alpha191_topn` / `test_rpv_topn` 共用骨架全绿、`indicators.golden` 逐位一致、
+  `test_conventions` 5/5；全量 517 项唯一失败是既存 `test_market_symbol`
+  （`810011`/`810014`），无关。`todo/strategy-candidates.md` 删除 P3-2，
+  观察级、不设默认；`docs/README.md` 同步。
 
 - **P3-1 `dmi_adx` / `sar_flip` / `turtle_breakout` 三套趋势信号层 V1（已实现未回测）**：
   先落方案 `docs/dmi-sar-turtle-proposal.md`，再下沉三份中立纯计算内核（单一来源）：
@@ -197,6 +225,23 @@
   关门槛与基线逐位一致、注册校验、默认门槛锁定 −140。
 
 ### 分析
+
+- **新增 P3-2 个股动量轮动首轮回测报告 `docs/stock-rotation-report.md`（2026-12-23，1 份）**：
+  只读 `backtest-stock_rotation-20261223-125849.json`（`momentum_window=60, top_n=10,
+  exit_mult=3, rebalance=20, position=1`，4026 只/726 日 `2023-12-23~2026-12-28`，
+  `spec 2026-12-18.b`/`173de8d0`/`pool 47b6de46`，`interval_data`），未启动新回测。
+  148 笔有效交易、总收益 −44.60%、年化 −18.54%、夏普 −0.464、回撤 −48.24%
+  （2026-12-18）、年换手 13.69、成本占初始资金 7.54%（年拖累 2.62%）、
+  平均持仓 31.56 天、资金利用率 55.18%、Alpha −0.186 / Beta 0.540 / IR −0.675；
+  等权全池基准 +27.83%。阶段拆分：2024 全年 −36.12% 与 2026H2 −17.71% 两段重亏，
+  2025H2/2026H1 弱正但仍跑输全池。117 笔 `factor_drop` / `cap_drop=0`；
+  交易胜率 43.24%、单笔期望 −3.32%、Top5 盈利仅 +21,596、Bottom5 −16,936
+  → 普遍性负期望，非集中度事故，回加成本仍亏约 −37% 亦非费用主导。
+  `data_errors` 空、`build_failures=40/40`（abnormal 36 + limit_up 4）未截断、
+  `tradable_ratio=1.0`；51 笔明细 `buy_reason=""` 为引擎补单归因缺口。
+  与 `rpv_topn` / `dmi_adx` 结束日差 5 天且 `pool_signature` 不同，不可直接对比。
+  148 笔低于 300 笔样本下限，三道闸与参数扫描未做，观察级、不设默认；
+  `docs/README.md` 与 `docs/stock-rotation-proposal.md` 状态同步。
 
 - **新增 P3-1 DMI/ADX 趋势确认首轮回测报告 `docs/dmi-adx-report.md`（2026-12-23，1 份）**：
   只读 `backtest-dmi_adx-20261223-103856.json`（`period=14, adx_min=20, top_n=20,

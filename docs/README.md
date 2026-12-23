@@ -28,6 +28,8 @@
 | `rpv-report.md` | `rpv_topn` 首轮回测分析报告（2026-12-23，1 份；4026 只/724 日，总收益 +17.02%、夏普 0.336、回撤 −27.07%、年换手 25.65、成本占初始资金 18.77%；2025 独撑、2026 两半年全负，剔 Top5 盈利票后转负；12 个 >50% 异常价点待刷新复权；IC/分层与三道闸未做，观察级、不设默认） | 现行 |
 | `dmi-sar-turtle-proposal.md` | P3-1 `dmi_adx` / `sar_flip` / `turtle_breakout` 三套趋势信号层方案（2026-12-23，V1 已实现；`dmi_adx` 已首轮回测，`sar_flip` / `turtle_breakout` 未回测；`formulas/atr.py`、`dmi.py`、`sar.py` 单一来源 Wilder 口径；共用 `strategies/core/state_portfolio.py` 骨架；海龟 ATR 仅排序/诊断、不做 ATR 仓位；观察级、不设默认） | 现行 |
 | `dmi-adx-report.md` | `dmi_adx` 首轮回测分析报告（2026-12-23，1 份；与 RPV 同口径同区间 4026 只/724 日，总收益 −61.84%、夏普 −1.570、回撤 −64.62%、年换手 33.29、成本占初始资金 20.50%；三年六半年全负、1041 笔胜率 31.70%、普遍负期望非集中度问题；`exit_type` 归因盲点与 12 个异常价点待补；观察级、不设默认） | 现行 |
+| `stock-rotation-proposal.md` | P3-2 `stock_rotation` 个股动量轮动方案（2026-12-23，V1 已实现并完成首轮回测；`formulas/momentum.py` 区间收益率动量，复用 `strategies/core/topn.py` TopN 滞回骨架；默认 60 日动量/Top10/Top30 出/20 日调仓、固定等权；`requires_pool=False` 走默认 `interval_data` 池、照常声明幸存者偏差；观察级、不设默认） | 现行 |
+| `stock-rotation-report.md` | `stock_rotation` 首轮回测分析报告（2026-12-23，1 份；4026 只/726 日，总收益 −44.60%、夏普 −0.464、回撤 −48.24%、年换手 13.69、成本占初始资金 7.54%；亏损集中 2024 与 2026H2、148 笔低于样本下限、51 笔买入 meta 缺口；三道闸与参数扫描未做，观察级、不设默认） | 现行 |
 | `alpha191-report.md` | **P2-1 Alpha191 首轮回测报告**（2026-12-22，1 份 `factor=all`；1953 笔夏普 −4.432、回撤 −92.69%、年换手 100.55、成本占初始资金 34.24%；1901 笔 `factor_drop` 贡献 95% 亏损，`cap_drop` 为 0；23 只票因固定预热被跳过；一参数一池，观察级、不设默认） | 现行 |
 | `engineering-standards.md` | 技术规范展开版 | 现行 |
 | `changelog.md` | 变更流水（只追加） | 现行 |
