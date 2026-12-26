@@ -82,6 +82,41 @@ class TestBiasKernel(unittest.TestCase):
         self.assertTrue(off.entry.any(), "未开趋势过滤时该序列应有入场")
         self.assertFalse(on.entry.any(), "低于 MA200 的回升不应建仓")
 
+    def test_exit_reason_splits_bias_take_and_trend_break(self):
+        """v2 把内核退出拆成 bias_take / trend_break，并集仍等于 exit_。"""
+        close = _bias_series()
+        r = fb.bias_states(close, period=20, use_trend_filter=False)
+        self.assertEqual(np.flatnonzero(r.exit_bias_take)[0], 47)
+        self.assertFalse(r.exit_trend_break.any())
+        self.assertTrue(np.array_equal(r.exit_, r.exit_bias_take | r.exit_trend_break))
+
+        long_up = np.linspace(100, 200, 220)
+        pullback = np.linspace(200, 140, 30)[1:]
+        r2 = fb.bias_states(np.concatenate([long_up, pullback]), period=20,
+                            sell_bias=0.08, use_trend_filter=True, trend_period=200)
+        self.assertTrue(r2.exit_trend_break.any(), "跌破 MA200 应记 trend_break")
+        self.assertFalse(r2.exit_bias_take.any(), "未达正乖离阈值不应记 bias_take")
+        self.assertTrue(np.array_equal(r2.exit_, r2.exit_bias_take | r2.exit_trend_break))
+
+    def test_trend_entry_exit_independent(self):
+        """v3 可单独开关 MA 入场/退出，任一端开启时 valid 口径不变。"""
+        seq = np.concatenate([np.linspace(100, 200, 220),
+                              np.linspace(200, 140, 30)[1:]])
+        full = fb.bias_states(seq, period=20, use_trend_filter=True)
+        entry_only = fb.bias_states(seq, period=20, use_trend_filter=True,
+                                    use_trend_entry=True, use_trend_exit=False)
+        exit_only = fb.bias_states(seq, period=20, use_trend_filter=True,
+                                   use_trend_entry=False, use_trend_exit=True)
+        self.assertTrue(np.array_equal(full.exit_trend_break,
+                                       exit_only.exit_trend_break))
+        self.assertFalse(entry_only.exit_trend_break.any())
+        self.assertTrue(np.array_equal(full.valid, entry_only.valid))
+        self.assertTrue(np.array_equal(full.valid, exit_only.valid))
+        off_entry = fb.bias_states(_trend_series(), period=20,
+                                   use_trend_filter=True,
+                                   use_trend_entry=False, use_trend_exit=True)
+        self.assertTrue(off_entry.entry.any(), "关闭 MA 入场过滤后不应拦住回升")
+
     def test_boll_is_related_but_not_a_copy(self):
         close = _bias_series()
         b = fb.bias_states(close, period=20, use_trend_filter=False)
@@ -112,12 +147,14 @@ class TestBiasRevertStrategy(unittest.TestCase):
         self.assertEqual(rep["bias_revert.py"]["status"], "ok",
                          rep["bias_revert.py"].get("error"))
         self.assertEqual(rep["bias_revert.py"]["strategy_id"], "bias_revert")
-        self.assertEqual(base.REGISTRY["bias_revert"].version, "1")
+        self.assertEqual(base.REGISTRY["bias_revert"].version, "3")
         info = rep["bias_revert.py"]
         self.assertEqual(info["inputs"], ["close"])
         params = {p["name"]: p for p in info["params"]}
         self.assertEqual(params["use_trend_filter"]["choices"], ["yes", "no"])
         self.assertEqual(params["use_trend_filter"]["default"], "yes")
+        self.assertEqual(params["trend_entry"]["choices"], ["yes", "no"])
+        self.assertEqual(params["trend_exit"]["choices"], ["yes", "no"])
         self.assertEqual(params["buy_bias"]["default"], -0.08)
 
     def test_weights_hold_and_exit_type(self):
@@ -136,11 +173,41 @@ class TestBiasRevertStrategy(unittest.TestCase):
         self.assertTrue(drops, "退出应显式发 weight=0")
         self.assertTrue(all(s.meta.get("exit_type") in ("kernel_exit", "rank_drop")
                             for s in drops), "退出类型必须拆开落痕")
+        self.assertTrue(all(s.meta.get("exit_reason") in
+                            ("bias_take", "trend_break", "both", "unknown", "rank_drop")
+                            for s in drops), "退出原因必须拆开落痕")
+        for s in drops:
+            expect = "rank_drop" if s.meta["exit_type"] == "rank_drop" else None
+            if expect:
+                self.assertEqual(s.meta["exit_reason"], expect)
         exit_day = str(_df(close).index[47])[:10]
         kernel_drops = [s for s in drops if s.meta.get("exit_type") == "kernel_exit"]
         self.assertTrue(kernel_drops)
+        self.assertTrue(any(s.meta.get("exit_reason") == "bias_take"
+                            for s in kernel_drops), "正乖离退出应记 bias_take")
         self.assertTrue(all(s.time >= exit_day for s in kernel_drops),
                         "持有期内不应提前清仓")
+
+    def test_trend_entry_exit_split_in_strategy(self):
+        close = _bias_series()
+        ctx = base.StrategyContext(codes=["000001"],
+                                   start="2024-01-01", end="2024-12-31")
+        fake = {"000001": _df(close)}
+        with patch.object(mod.data, "load_bars", return_value=fake):
+            sigs = mod.bias_revert(ctx, use_trend_filter="yes",
+                                   trend_entry="no", trend_exit="no",
+                                   trend_period=20)
+        kernel = [s for s in sigs if s.weight == 0
+                  and s.meta.get("exit_type") == "kernel_exit"]
+        self.assertTrue(kernel)
+        self.assertTrue(all(s.meta.get("exit_reason") == "bias_take"
+                            for s in kernel), "关闭 MA 退出后不应出现 trend_break")
+        with patch.object(mod.data, "load_bars", return_value=fake):
+            sigs2 = mod.bias_revert(ctx, use_trend_filter="yes",
+                                    trend_entry="yes", trend_exit="no",
+                                    trend_period=20)
+        self.assertFalse(any(s.meta.get("exit_reason") == "trend_break"
+                             for s in sigs2), "只开 MA 入场时也不应出现 trend_break")
 
     def test_two_codes_weight_contract(self):
         close = _bias_series()
