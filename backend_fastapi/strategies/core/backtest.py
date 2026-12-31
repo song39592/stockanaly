@@ -23,7 +23,7 @@ shares_cash_next_open_open_strict_fill）：
               "initial_capital","commission","stamp_duty","slippage",
               "min_commission","lot_size","benchmark","universe_mode",
               "equity_model","buy_mode","sell_mode","per_stock_truncated","feasibility",
-              "position_cap","limit_open_policy","exclusion","warnings"},
+              "position_cap","limit_open_policy","exclusion","data_requirements","warnings"},
               # scope.buy_mode = 买入价口径（open 隔日开盘买 = **默认档** /
               #   limit_trigger 隔日涨停触发买 = 诊断档位，见 stats.EXECUTION_PROFILES）。
               # scope.exclusion = 范围口径明细：剔除特征只数（dropped）+ **注入判定**
@@ -81,7 +81,7 @@ import json
 import threading
 import time
 
-from . import base, data, stats, universe
+from . import base, data, data_requirements, stats, universe
 from .progress import (BT_STAGES, RECO_STAGES, StageProgress, as_stage_progress,
                        install_sink, remove_sink)
 from core.limit_price import POLICY_KEEP, POLICIES, POLICY_LABELS
@@ -166,27 +166,8 @@ def _require_pool(strategy_id: str, start: str | None, end: str | None) -> None:
     meta = base.REGISTRY.get(strategy_id)
     if not meta or not getattr(meta, "requires_pool", False):
         return
-    mn, mx = data.pool_snapshot_range()
-    if mn is None or mx is None:
-        raise RuntimeError("暂无股票池历史数据，请先导入/同步股票池历史数据后再运行本策略")
-    if start and end:
-        # ① 池历史必须与回测区间**相交**：完全在区间之前或之后都取不到任何池成员。
-        if mx < start or mn > end:
-            raise RuntimeError(
-                f"股票池历史数据与回测区间没有交集（历史 {mn}~{mx}，回测 {start}~{end}），"
-                f"请先在「股票池」页把覆盖该区间的池数据同步到后端")
-        # ② 池历史没覆盖到回测结束日：区间后段没有任何池成员，净值会退化成
-        #    「只持有、不换手」的假结果，必须挡住，并直接说清该改哪一头。
-        if mx < end:
-            raise RuntimeError(
-                f"股票池历史数据只到 {mx}，覆盖不到回测结束日 {end}"
-                f"（{mx} 之后没有任何池成员），请把回测结束日改到 {mx} 之前，"
-                f"或先同步 {mx}~{end} 的股票池数据")
-        # ③ pool_warmup 只是「起点前尽量多取几天养连续性」的**尽力而为**项：
-        #    历史够不到 lo 时，连续在池天数从历史首日开始算（策略内部按现有数据兜底），
-        #    不能因为预热不足就把整个回测拦下 —— 否则池历史短于 warmup 时
-        #    该策略在任何区间都会失败（例如池历史 11 天、warmup 30 天，连
-        #    「池历史覆盖的最后一天」当结束日都跑不了）。
+    # 唯一实现已收敛到 data_requirements._check_pool；这里只保留旧入口兼容。
+    data_requirements.require_tier("pool", start=start, end=end)
 
 
 def _resolve_pool(codes_resolver):
@@ -269,7 +250,10 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
     # 注入判定（能不能注入给策略）也在股票池层：编排层只消费结论，不再自己判。
     codes, avail = universe.filter_available(codes, start, end)
 
-    _require_pool(strategy_id, start, end)
+    # 按策略声明的档位**按需**预检（bars 已由 filter_available 处理；
+    # pool / shareholders / financial 缺一即中止并给下一步，不静默降级）。
+    data_req = data_requirements.require_data(strategy_id, codes=codes,
+                                              start=start, end=end)
 
     # 阶段 1：读取行情（预检）。
     # ⚠️ `full=True`：一次把**标准列全集**取齐，策略随后自己取数时直接命中缓存
@@ -505,6 +489,8 @@ def run_backtest(strategy_id: str, params: dict | None, codes: list[str],
             "lot_size": lot_size,
             "benchmark": benchmark,
             "universe_mode": universe_mode,
+            # 按策略声明的档位按需预检的结果（覆盖率 / PIT 声明 / 只读本地）
+            "data_requirements": data_req,
             # 范围口径（剔除明细 + 判定基准日 + 哪些判定含前视偏差）
             "exclude": list(scope_extra.get("exclude") or []),
             "exclusion": {
@@ -925,11 +911,11 @@ def run_recommend(strategy_id: str, params: dict | None, codes: list[str],
     if signal_date:
         end = signal_date
 
-    _require_pool(strategy_id, start, end)
-
     errors: list[str] = []
     # 注入判定（股票池层）：区间内行情不足的票不参与 —— 与回测同一口径。
     codes, avail = universe.filter_available(codes, start, end)
+    # 与回测同一套按需求预检（推荐页无 scope 可挂，失败即中止给下一步）
+    data_requirements.require_data(strategy_id, codes=codes, start=start, end=end)
     if avail["insufficient"]:
         # 推荐页没有 scope 字段可挂 → 写进 data_errors，让「少了谁」照样看得见。
         errors.append(f"区间内行情不足（<{universe.MIN_BARS} 根）已剔除 "

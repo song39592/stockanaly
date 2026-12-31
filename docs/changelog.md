@@ -4,6 +4,41 @@
 
 ## [未发布]
 
+### 新增（PIT 财报落盘管线，2026-12-29）
+
+- 新增 `core/financial_pit.py`（PIT 对齐唯一口径：`announce_date < day`、
+  `0 <= lag <= 180d`、同期取最晚公告日、核心字段缺失回退）、
+  `core/financial_store.py`（`state/financial_reports.db` 落盘与逐票同步状态）、
+  `features/system/financial.py`（显式刷新、断点续跑、45s 超时、失败根因可见）与
+  `GET/POST /api/system/financial/status|refresh`；`financial_reports.db` 纳入
+  `core/db.py` / `features/system/integrity.py` 的 `_meta` 校验。
+- 数据源实测（16 只，4 线程 71.7s，15/16 成功）：东财
+  `stock_profit_sheet_by_report_em` 含 `NOTICE_DATE`，近年公告滞后 25~87 天
+  → 不可用 `REPORT_DATE` 当可用日；新浪 `stock_financial_abstract` 无公告日期，
+  巨潮 `stock_zh_a_disclosure_report_cninfo` 返回 `JSONDecodeError`。
+  已知边界：重述前视（只给当期最新值）、当前在市清单的幸存者偏差、金融业缺收入列。
+- `test_financial_pit.py` 14 项全通过；3 只真实票临时库冒烟 3/3 成功 280 行，
+  2026-10-30/31 仍见 Q2、11-02 才切 Q3。本分支仅数据底座，不含财报策略。
+  详见 `docs/financial-pit-proposal.md`、`docs/database.md` §3.5。
+
+- **策略端按需求分档数据预检（2026-12-29，`feat/financial-pit` 续）**：
+  `@strategy(..., requires_data=(...))` + `strategies/core/data_requirements.py`
+  统一 `bars` / `pool` / `shareholders`（流通股本 + 前十大流通股东锁仓，当期快照非 PIT）/
+  `financial`（PIT，`announce_date < end`）四档，`run_backtest` 与 `run_recommend` 共用；
+  原 `_require_pool` 收敛为 `pool` 一档兼容入口。缺档抛 `DataRequirementUnavailable`
+  → HTTP 400 统一错误体 + 可执行下一步，禁止静默产出 0 笔信号；未声明的 33 套既有策略
+  不受影响。逐档状态落 `scope.data_requirements`，`GET /api/strategies` 暴露 `requires_data`。
+  `test_data_requirements.py` 7 项与相关回归共 50 项全通过；见
+  `docs/financial-pit-proposal.md` §七、`backend_fastapi/strategies/ARCHITECTURE.md`。
+- **下载页新增 PIT 财报状态卡（`launcher/DownloadPage.cs`，2026-12-29）**：
+  形态同锁仓系数卡，读 `/api/system/financial/status` 显示落盘行数/只数/失败数/
+  上次更新时间；按用户反馈迭代为「一次拉完剩余股票，且不另写独立进度」——
+  按钮改为 `kind=financial` 后台下载任务（`features/download/service.py`），
+  进度、暂停/继续/重试失败项全部显示在主进度条上，已成功票跳过、失败票重试，
+  4 线程约 6~7 小时；旧版同步刷新在跑时拒绝并发建财报任务。
+  `test_download_financial.py` 5 项、`csc.exe` 编译校验与
+  `test-launcher-conventions.ps1` 通过；按用户选择，运行中的 `stockpool.exe` 暂未替换。
+
 ### 回测验证补录
 
 - **VCP 收尾两项（2026-12-24，打乱排序 5 轮 + 三档过滤漏斗，未改代码/参数）**：

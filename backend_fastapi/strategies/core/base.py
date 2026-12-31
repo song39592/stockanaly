@@ -124,6 +124,7 @@ class StrategyMeta:
     params: list[ParamSpec]
     func: Callable
     requires_pool: bool = False   # 是否依赖股票池历史（pool_members）；编排层据此做覆盖预检
+    requires_data: tuple[str, ...] = ()  # 按需预检的数据档位（见 core/data_requirements.py）
     pool_warmup: int = 0          # 回测起点前需有多少天历史养状态（streak 连续性）
     version: str = "1"            # 策略算法版本：改了算法或参数默认值就 bump（报告落盘可见）
 
@@ -133,7 +134,7 @@ def strategy(id: str, name: str, category: str, description: str = "",
              outputs: str = "目标权重向量 + 因子值(meta)",
              params: list[ParamSpec] | None = None,
              requires_pool: bool = False, pool_warmup: int = 0,
-             version: str = "1"):
+             requires_data: tuple[str, ...] = (), version: str = "1"):
     """装饰器：把策略登记进 REGISTRY。id 必须唯一，重复会抛 ValueError。
 
     `version` = 策略算法版本：改了信号逻辑或参数默认值就 bump，落进报告可查。
@@ -147,7 +148,7 @@ def strategy(id: str, name: str, category: str, description: str = "",
             inputs=list(inputs or ["close"]), outputs=outputs,
             params=params or [], func=func,
             requires_pool=requires_pool, pool_warmup=pool_warmup,
-            version=version,
+            requires_data=tuple(requires_data or ()), version=version,
         )
         return func
     return deco
@@ -166,6 +167,7 @@ def list_strategies() -> list[dict]:
             "outputs": meta.outputs,
             "params": [dc.asdict(p) for p in meta.params],
             "requires_pool": meta.requires_pool,
+            "requires_data": list(meta.requires_data),
             "pool_warmup": meta.pool_warmup,
             # 策略算法版本：改了逻辑/参数默认值就 bump，前端将来要显示不用再改后端
             "version": meta.version,

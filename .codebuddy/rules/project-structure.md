@@ -46,14 +46,14 @@ backend_fastapi/
   main.py              入口：单实例锁 → 迁移/建表/指纹/签名 → 容错挂载 11 组路由 → /health
   apiutil.py           统一错误体 {ok, detail, error:{code,message}}（全仓生效）
   indicators_routes.py / strategies_routes.py（顶层，未搬）
-  core/                24 个基础设施模块 —— 依赖图底部，不依赖任何业务包
+  core/                26 个基础设施模块 —— 依赖图底部，不依赖任何业务包
   features/            7 个业务子包：chip/download/history/market/mentor/stock/system
-                       子包内按 routes.py（HTTP）/ service.py（业务）/ store.py（持久化）分层
+                       子包内按 routes.py / service.py / store.py 分层
   indicators/          插件包 @indicator —— 扫目录自动注册，**id 与文件名无关**
   strategies/          插件包 @strategy  —— **id 必须 == 文件名**
   chipformulas/        插件包 @chip_formula —— **id 必须 == 文件名**
   formulas/            中立纯计算内核（无注册）—— 依赖方向恒为「指标 → formulas ← 策略」
-  <39 个顶层转发壳>      旧 import 路径的别名（sys.modules[__name__] = _impl），**不是实现**
+  <39 个顶层转发壳>      旧路径的 sys.modules 别名，**不是实现**
 
 frontend/              home/（股票池主页面）、chip-scr/（SCR 选股）、mentor-lab/（实验室）
                        shared/analysis-engine.js（评分与回测引擎）、shared/theme.js（主题引擎）
@@ -65,8 +65,7 @@ agent_dsh/             plugins/（bull-http 网关 + bull-store 共享状态 + 2
 scripts/               check-docs.ps1 —— 文档一致性自检（链接 / 路径 / API 前缀 / 规则区预算）
 ```
 
-**转发壳**：顶层 39 个别名文件是 `core/` / `features/` 的 `sys.modules` 别名，
-不是实现；必须用别名的原因见 `backend-conventions.md` §一。
+**转发壳**：`sys.modules` 别名、非实现，原因见 `backend-conventions.md` §一。
 
 ## 三、路由前缀速查（后端对外 HTTP）
 
@@ -82,7 +81,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 | `/api/market` | 盘面及板块（global / capital / sectors / limit-up / big-loss） |
 | `/api/mentor` | 大佬策略实验室 |
 | `/api/stock` | 个股调研 / 估值 / 档案 / 板块 |
-| `/api/system` | 数据目录 / 完整性 / 诊断包 |
+| `/api/system` | 数据目录 / 完整性 / 诊断包 / PIT 财报 |
 
 路由文件：前两个在顶层，其余在 `features/<子包>/routes.py`；`/api/bull` 由
 `agent_dsh/plugins/bull-http.mjs` 提供。
@@ -107,11 +106,12 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 | 完整性签名 + 密钥密封 | `core/crypto.py` + `core/dpapi.py` | `core/db.py`、`features/system/integrity.py` |
 | 日志 | `core/logutil.py` | 全仓 |
 | 指标 / 策略共用的纯计算 | `formulas/` | `indicators/*`、`strategies/*` |
-| 涨跌停幅度 / 涨停价 / 一字板 / **炸板**判定（统计层 + 策略层共用） | `core/limit_price.py` | `strategies/core/stats.py`（可行性判定 + 严格成交模型）、`strategies/jwzz_cross_safe.py`（跳过炸板买入）。⚠️ **别在策略里再抄一份涨停判定**；⚠️ 既存第二份：`features/stock/profile.py` 的涨停连板统计自带一份（**含北交所 30%**）→ 默认范围剔除北交所，回测不受影响；⚠️ **北交所 30% 未覆盖** |
+| 涨跌停幅度 / 涨停价 / 一字板 / **炸板**判定（统计 + 策略共用） | `core/limit_price.py` | `strategies/core/stats.py`（可行性 + 成交模型）、`jwzz_cross_safe.py`（跳过炸板）；⚠️ 别在策略里再抄；既存第二份：`features/stock/profile.py`（含北交所 30%）→ 默认剔除北交所，回测不受影响；⚠️ 北交所 30% 未覆盖 |
 | 指标数值基准 | `indicators/_golden.json` | `test_indicators_golden.py` |
 | 回测范围口径（剔除规则 / 判定基准日 / 市值） | `strategies/core/universe.py` | `strategies_routes.py`（只调 `spec_from_request`） |
 | 退市事件 | `app/delist_events/` | `data.py`→`universe.py` |
-| ST/\*ST 生效区间（**point-in-time**） | `core/st_intervals.py`（判定）+ `state/st_intervals.json`（表） | `universe.st_type_at`→core；**唯一口径**，名单不参与判定；基准日整票剔 + 成交层**当日视角逐日拦建仓**（戴帽日起不买、已持有照卖）；幅度逐日取见 backend-conventions.md |
+| ST/\*ST 生效区间（**PIT**） | `core/st_intervals.py` + `state/st_intervals.json` | `universe.st_type_at`→core；**唯一口径**，名单不参与；基准日整票剔 + 成交层当日视角拦建仓（戴帽日起不买、已持有照卖）；幅度逐日取见 backend-conventions.md |
+| PIT 财报对齐 / 落盘 | `core/financial_pit.py` + `core/financial_store.py` | `features/system/financial.py` 显式刷新；`announce_date < day`；详见 `docs/financial-pit-proposal.md` |
 | 数据库表结构 | `docs/database.md` | 建表代码在 `core/db.py` / `core/price_store.py` |
 | 用户本地设置 | `launcher/UserSettings.cs` | `launcher/StockPoolLauncher.cs` |
 | 语义色调色板 | `launcher/Palette.cs` | `launcher/KLineChart.cs` 等 |
@@ -134,7 +134,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
   前端清单走 `/api/history/indices`，别在 C# 再抄一份（两份迟早漂移）。
 - `core/tdx_reader.py` —— ⚠️ `detect()` 必须**轻量**（秒级，被「目录是否可用」的热路径反复调用）；
   全量覆盖度走 `coverage_stats()`，**不要**把全扫塞进 `detect()`。
-  覆盖度「最新日」取众数 `last_mode` 而非 max（刚下载完常见仅 1 只更新到今天，max 误导）。
+  「最新日」取众数 `last_mode` 而非 max（仅 1 只更新到今天时 max 误导）。
 
 ## 七、后端插件包（指标 / 策略 / 筹码）
 
@@ -144,7 +144,7 @@ scripts/               check-docs.ps1 —— 文档一致性自检（链接 / �
 
 - 指标函数只允许从**签名**拿到「按代码 / 周期再取数」这类上下文：
   `def xxx(df, *, ctx=None, ...)`，框架经 `context.CalcContext` 注入。
-  **禁止**再用 `df.attrs["code"]` 这类藏在数据里的通道 —— 签名里看不见 = 契约是假的，
-  单元测试还得伪造 attrs 才能跑。
+  **禁止** `df.attrs["code"]` 这类藏在数据里的通道 —— 签名里看不见 = 契约是假的，
+  单测还得伪造 attrs。
 - ⚠️ `indicators/` 下的 .py 会被 `__init__.py` **自动 import**：非指标模块（如 `golden.py`）
   必须列进 `_EXCLUDE`，否则会在包加载时顺手执行一遍。

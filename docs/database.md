@@ -42,13 +42,14 @@
                     └─────────────────────────────────────────────┘
 ```
 
-**三个存储库的分工**
+**四个存储库的分工**
 
 | 库 | 特点 | 内容 |
 |---|---|---|
 | `stock_history.db` | 体积小、读写频繁 | 股票池快照、消息面、同步任务 |
 | `bars/` | 体积随年份线性增长 | 日 K 原始价（按年分片）、复权因子与除权明细 |
 | `mentor_lab.db` | 独立业务 | 大佬策略实验室的完整闭环 |
+| `state/financial_reports.db` | 按报告期追加、显式刷新 | PIT 财报（报告期 × 首次公告日）与逐票同步状态 |
 
 ## 二、主库 `stock_history.db`
 
@@ -173,6 +174,23 @@ qfq(t, as_of) = raw(t) × hfq_factor(t) ÷ hfq_factor(as_of)
 **拉取**：`python scripts/download_indices.py`（默认拉全历史；`--list` 看清单与本地跨度；
 `--refetch` 全量重抓）。数据源：东财 `index_zh_a_hist` → 东财 `stock_zh_index_daily_em`
 → 新浪 `stock_zh_index_daily`。
+
+### 3.5 PIT 财报：`state/financial_reports.db`
+
+独立库（表结构与 PIT 口径详见 `docs/financial-pit-proposal.md`）：
+业务路径只读本地、零联网；只有显式刷新（下载页 `kind=financial` 任务或兼容接口
+`POST /api/system/financial/refresh`）才调用东财 `stock_profit_sheet_by_report_em`
+并**取到就落盘**。
+
+| 表 | 主键 | 说明 |
+|---|---|---|
+| `financial_reports` | `code` + `report_period` | 一期一行：`announce_date`（首次公告日 `NOTICE_DATE`）、`report_type`、5 个利润表数值字段、`source`、`fetched_at` |
+| `financial_sync_state` | `code` | 逐票抓取状态 `ok`/`failed`、行数、失败根因、抓取时刻；长耗时全市场刷新的断点续跑依据 |
+
+- PIT 对齐唯一实现在 `core/financial_pit.py`：`announce_date < day`，
+  且 `0 <= announce_date − report_period <= 180` 天。⚠️ `report_period` 不等于可用日，
+  实测公告滞后 25~87 天；绝不能用报告期末当信号可见日。
+- 该库纳入 `features/system/integrity.py` 的 `_meta` 结构级校验（与其余库同级）。
 
 ## 四、实验室库 `mentor_lab.db`
 

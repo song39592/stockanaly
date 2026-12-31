@@ -2,12 +2,16 @@
 """系统设置接口：数据目录的查询与修改、数据完整性校验。"""
 from __future__ import annotations
 
+from typing import Optional
+
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from core import config
 from core import crypto
 import dumplog
+from features.system import financial
 from features.system import integrity
 from core import storage
 
@@ -145,3 +149,29 @@ def rebuild(req: RebuildRequest):
     except Exception as exc:                    # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"重新抓取失败：{exc}")
     return {"ok": True, **result}
+
+
+class FinancialRefreshRequest(BaseModel):
+    codes: Optional[list[str]] = None
+    force: bool = False
+    workers: int = Field(default=financial.DEFAULT_WORKERS, ge=1, le=16)
+    limit: Optional[int] = Field(default=None, ge=1)
+
+
+@router.get("/financial/status")
+def financial_status():
+    """PIT 财报库状态：来源 / 行数 / 成功与失败票 / PIT 口径（只读、零联网）。"""
+    return {"ok": True, **financial.status()}
+
+
+@router.post("/financial/refresh")
+def financial_refresh(req: FinancialRefreshRequest = FinancialRefreshRequest()):
+    """显式拉取财报并落盘（长耗时任务支持断点续跑；失败逐票留根因）。
+
+    不传 codes = 拉本地 `stock_meta` 全市场；`force=False` 跳过已成功落盘的票。
+    """
+    result = financial.refresh_financial_reports(
+        codes=req.codes, force=req.force, workers=req.workers, limit=req.limit)
+    if not result["ok"] and result["succeeded"] == 0 and result["failed"] > 0:
+        return JSONResponse(status_code=502, content=result)
+    return result

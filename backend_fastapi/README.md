@@ -53,7 +53,7 @@ POST /api/stock/valuation → 股票估值（简化 DCF：前 5 年 + 永续，�
                             股价（新浪）、总股本（腾讯）、期初净利润（东财，TTM 归母 → 年报扣非 → 年报归母）
                             net_profit_forecast 为可选，不传则三档按兜底 25% / 10% / 5% 计算
 GET  /api/stock/quote     → 按代码查名称与当前股价（供输入代码后即时确认，不拉财务数据）
-GET  /api/strategies                  → 策略清单（含 params 规格；
+GET  /api/strategies                  → 策略清单（含 params 规格 / requires_data；
                                         params[].step = 数值参数滚轮步进，可选；
                                         None 时前端按范围自动选：int=1，float 大范围=1/小范围=0.01）
 GET  /api/strategies/st-intervals/status → ST 区间表状态（来源/落盘时刻/指纹，只读不联网）
@@ -139,6 +139,10 @@ GET  /api/strategies/backtest/progress  → 回测进度；GET /api/strategies/r
                                         指数无关）。两者别混成一个「基准」。
                                         指数本地无行情 → 取不到 → 三个指标置空
                                         并进 scope.warnings
+                                       scope.data_requirements = **按策略声明的逐档数据预检**
+                                        （bars/pool/shareholders/financial 的覆盖率与 PIT 声明，
+                                        唯一实现 strategies/core/data_requirements.py；
+                                        缺档即中止并给下一步，不静默产出 0 笔信号）
                                        scope.exclusion.available_count / skipped_insufficient /
                                         window = **注入判定**结论（可注入只数 / 区间内行情不足
                                         剔除的只数 / 实际取数区间）。口径在股票池层
@@ -442,7 +446,14 @@ qfq(t, as_of) = raw(t) × hfq_factor(t) ÷ hfq_factor(as_of)
 GET  /api/system/storage            查看当前数据目录与各项占用
 POST /api/system/storage            修改数据目录（写入 .env，重启后生效）
 GET  /api/system/integrity          重新校验数据完整性（签名 / 写入时间 / 结构版本）
+GET  /api/system/financial/status   PIT 财报库状态（只读、零联网）
+POST /api/system/financial/refresh  显式拉取财报落盘（codes/force/workers/limit，断点续跑）
 ```
+
+**PIT 财报数据**：`state/financial_reports.db`（`financial_reports` + `financial_sync_state`），
+东财利润表按 `code + report_period` 落盘；PIT 对齐唯一口径在 `core/financial_pit.py`
+（`announce_date < day`，过滤异常滞后行）。业务路径只读、零联网；仅在显式刷新时出网，
+逐票失败根因写入 `financial_sync_state` 与响应 `errors`。详见 `docs/financial-pit-proposal.md`。
 
 **数据可信原则**：**丢数据可重拉，错误数据不可接受**——可用性可以让步，正确性不能让步。
 完整说明见 `docs/database.md` 第八节。
@@ -576,7 +587,7 @@ GET  /api/history/index/{code}      查询指数 K线（原始价、无复权；
 **启动前磁盘检查**：按范围与模式估算占用，数据目录放不下直接拒绝，并给出预估 / 可用 / 需保留的量。
 
 ```text
-POST /api/history/download/start            启动任务（scope / mode / source / 并发 / 限速）
+POST /api/history/download/start            启动任务（scope / mode / source / kind / 并发 / 限速）
 GET  /api/history/download/{id}             进度 + 失败清单
 POST /api/history/download/{id}/pause|resume|cancel|retry-failed
 GET  /api/history/download/list             任务列表
@@ -586,6 +597,12 @@ POST /api/history/download/settings         保存后台开关 + 通达信路径
 GET  /api/history/download/auto-state       覆盖度检测（决定「自动更新」能否勾选）
 GET  /api/history/download/tdx/status       通达信目录检测
 ```
+
+`kind` 支持 `bars`（日 K）、`lockup`（锁仓系数）、`financial`（PIT 财报）、
+`indices`（基准指数）。`kind=financial` 取本地 `stock_meta` 清单、跳过已成功票、
+失败票自动重试，并发 / 限速固定 4 / 4.0，与日 K 共用下载队列、暂停/继续/重试失败项
+和主进度条；旧版同步接口 `POST /api/system/financial/refresh` 保留兼容，
+但正在运行时会拒绝新建财报下载任务以免并发写同一张库。
 
 **本地通达信的数据口径**：`.day` 每 32 字节一条，小端——
 日期 `uint32`（YYYYMMDD）、开 / 高 / 低 / 收 `uint32 ÷ 100` 得元、成交额 `float`（元）、

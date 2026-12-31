@@ -33,6 +33,8 @@ FACTORS_DB = BARS_DIR / "factors.db"
 # （000001 既是上证指数也是平安银行），且指数没有复权/换手概念，
 # 混进 daily_bars 会撞主键、还会被当成股票进回测池。详见 price_store 的指数段。
 INDEX_DB = BARS_DIR / "indices.db"
+# PIT 财报库：报告期 × 首次公告日的历史事实（独立库，便于单独重拉与校验）
+FINANCIAL_DB = config.STATE_DIR / "financial_reports.db"
 
 # 入库格式版本：任何影响表结构或字段语义的改动都应递增，启动时比对并提示迁移
 SCHEMA_VERSION = "1"
@@ -219,8 +221,10 @@ def init_db() -> None:
     """建齐所有表。重复执行安全（IF NOT EXISTS + 幂等加列），供服务启动时调用。"""
     # 函数内导入：避免与 db 形成模块级循环依赖
     import download_store
+    from core import financial_store
     import history_store
     import price_store
     price_store.init_db()
     history_store.init_db()
     download_store.init_db()
+    financial_store.init_db()
