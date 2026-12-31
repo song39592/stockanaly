@@ -36,8 +36,14 @@
   按钮改为 `kind=financial` 后台下载任务（`features/download/service.py`），
   进度、暂停/继续/重试失败项全部显示在主进度条上，已成功票跳过、失败票重试，
   4 线程约 6~7 小时；旧版同步刷新在跑时拒绝并发建财报任务。
-  `test_download_financial.py` 5 项、`csc.exe` 编译校验与
+  `  test_download_financial.py` 5 项、`csc.exe` 编译校验与
   `test-launcher-conventions.ps1` 通过；按用户选择，运行中的 `stockpool.exe` 暂未替换。
+- **PIT 财报时间窗对齐基础日 K（2026-12-30）**：按用户要求，财报不再落上市以来
+  全历史，改为只落**公告日 ≥ 日 K 起始年份**（`start_date`，下载页传 `DlStartDate()`，
+  默认 `DEFAULT_HISTORY_YEARS` 年前的 `YYYY-01-01`；本机 2020-01-01）的报告；
+  按公告日而非报告期末裁，避免窗口起点年初的财报空窗，PIT 可见性仍由
+  `core/financial_pit.py` 判定。`kind=financial` 与 `/api/system/financial/refresh`
+  均支持 `start_date`，已有远超窗口的旧行按同一口径清理。
 
 ### 回测验证补录
 

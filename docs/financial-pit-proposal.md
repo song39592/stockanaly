@@ -77,12 +77,20 @@
   「请显式调用刷新接口拉取」，绝不把「没有数据」当成「没有财报」。
 - **显式刷新（两条入口，同一口径）**：
   * 下载页按钮 / 主进度条：`POST /api/history/download/start` 的 `kind=financial`
-    （并发 / 限速固定 4 / 4.0，`force=true` 可强制重拉），队列取本地 `stock_meta`
+    （并发 / 限速固定 4 / 4.0，`force=true` 可强制重拉；`start_date` 由界面
+    「起始年份」传入，与基础日 K 同一起点），队列取本地 `stock_meta`
     减去已成功票，失败票自动重试，复用暂停/继续/重试失败项与主进度条；
   * API 直接刷新（兼容入口）：`POST /api/system/financial/refresh`，可选 `codes` /
-    `force` / `workers`（1~16，默认 4）/ `limit`。
+    `force` / `workers`（1~16，默认 4）/ `limit` / `start_date`。
   两者都只写 `core/financial_store.py`；旧版同步刷新在跑时会拒绝新建下载任务，
   避免并发写同一张库。
+- **时间范围与日 K 一致**：只落**公告日 ≥ 起始日**的报告（默认 `DEFAULT_HISTORY_YEARS`
+  年前的 `YYYY-01-01`，下载页直接传 `DlStartDate()`；本机为 `2020-01-01`，
+  与本地日线 `2020-01-02` 起对齐）。按公告日而非报告期末裁，是为了让窗口起点的
+  年初仍能拿到上一年年报 / 当年一季报，不出现财报空窗；真正可见性仍由
+  `core/financial_pit.py` 的 `announce_date < day` 在回测时判定。
+  东财接口一次返回上市以来全表（无区间参数），因此裁剪减少落盘量与后续重算，
+  单票请求耗时不随区间缩短。
 - **超时**：实测单票 9.7~30.5s，`market_service.AK_TIMEOUT=15` 会误杀近半请求，
   因此 `FETCH_TIMEOUT=45.0` 显式放宽。
 - **全市场成本估算**：按实测 16.65s/只，5931 只 4 线程约 6.9 小时；8~12 线程

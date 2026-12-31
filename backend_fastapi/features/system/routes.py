@@ -156,6 +156,7 @@ class FinancialRefreshRequest(BaseModel):
     force: bool = False
     workers: int = Field(default=financial.DEFAULT_WORKERS, ge=1, le=16)
     limit: Optional[int] = Field(default=None, ge=1)
+    start_date: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 @router.get("/financial/status")
@@ -168,10 +169,12 @@ def financial_status():
 def financial_refresh(req: FinancialRefreshRequest = FinancialRefreshRequest()):
     """显式拉取财报并落盘（长耗时任务支持断点续跑；失败逐票留根因）。
 
-    不传 codes = 拉本地 `stock_meta` 全市场；`force=False` 跳过已成功落盘的票。
+    不传 codes = 拉本地 `stock_meta` 全市场；`force=False` 跳过已成功落盘的票；
+    `start_date` 默认与日 K 起始年份一致（只落公告日 ≥ 起始日的报告）。
     """
     result = financial.refresh_financial_reports(
-        codes=req.codes, force=req.force, workers=req.workers, limit=req.limit)
+        codes=req.codes, force=req.force, workers=req.workers, limit=req.limit,
+        start_date=req.start_date)
     if not result["ok"] and result["succeeded"] == 0 and result["failed"] > 0:
         return JSONResponse(status_code=502, content=result)
     return result

@@ -59,7 +59,7 @@
   首次公告日 `NOTICE_DATE`；业务路径只读零联网，仅显式刷新出网并断点续跑；
   对齐口径 `announce_date < day`（`core/financial_pit.py`）；下载页有与锁仓类似的
   财报状态卡（只读覆盖情况 + 刷新按钮），刷新走 `kind=financial` 下载任务并显示在
-  主进度条上，见 `docs/financial-pit-proposal.md`。
+  主进度条上，时间窗与基础日 K 起始年份一致（按公告日裁剪），见 `docs/financial-pit-proposal.md`。
 - **策略端按需数据预检**：策略通过 `requires_data` 声明 `bars`/`pool`/`shareholders`/
   `financial` 档位，回测/推荐前只检所需档位，缺档中止并给可执行下一步，结果落
   `scope.data_requirements`；股本与锁仓为当期快照（非 PIT），须在策略描述中声明。

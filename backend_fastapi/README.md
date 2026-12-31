@@ -447,7 +447,7 @@ GET  /api/system/storage            查看当前数据目录与各项占用
 POST /api/system/storage            修改数据目录（写入 .env，重启后生效）
 GET  /api/system/integrity          重新校验数据完整性（签名 / 写入时间 / 结构版本）
 GET  /api/system/financial/status   PIT 财报库状态（只读、零联网）
-POST /api/system/financial/refresh  显式拉取财报落盘（codes/force/workers/limit，断点续跑）
+POST /api/system/financial/refresh  显式拉取财报落盘（codes/force/workers/limit/start_date，断点续跑）
 ```
 
 **PIT 财报数据**：`state/financial_reports.db`（`financial_reports` + `financial_sync_state`），
@@ -600,8 +600,9 @@ GET  /api/history/download/tdx/status       通达信目录检测
 
 `kind` 支持 `bars`（日 K）、`lockup`（锁仓系数）、`financial`（PIT 财报）、
 `indices`（基准指数）。`kind=financial` 取本地 `stock_meta` 清单、跳过已成功票、
-失败票自动重试，并发 / 限速固定 4 / 4.0，与日 K 共用下载队列、暂停/继续/重试失败项
-和主进度条；旧版同步接口 `POST /api/system/financial/refresh` 保留兼容，
+失败票自动重试，并发 / 限速固定 4 / 4.0，`start_date` 与日 K 起始年份一致
+（只落公告日 ≥ 起始日的报告），与日 K 共用下载队列、暂停/继续/重试失败项和主进度条；
+旧版同步接口 `POST /api/system/financial/refresh` 保留兼容（支持 `start_date`），
 但正在运行时会拒绝新建财报下载任务以免并发写同一张库。
 
 **本地通达信的数据口径**：`.day` 每 32 字节一条，小端——

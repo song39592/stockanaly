@@ -161,6 +161,11 @@ class TestFinancialService(unittest.TestCase):
         self.assertIsNone(out[0].get("total_operate_income"))
         with self.assertRaises(ValueError):
             financial.normalize_frame(pd.DataFrame({"A": [1]}), "000001")
+        # 与日 K 同一起始年份：按公告日裁剪，窗口内无公告则在库里记 0 行而非报错
+        cut = financial.normalize_frame(df, "000001", min_announce_date="2026-09-01")
+        self.assertEqual([r["announce_date"] for r in cut], ["2026-10-31"])
+        self.assertEqual(financial.normalize_frame(
+            df, "000001", min_announce_date="2027-01-01"), [])
 
     def test_refresh_resume_and_error_root_cause(self):
         df = pd.DataFrame({
@@ -168,9 +173,9 @@ class TestFinancialService(unittest.TestCase):
             "REPORT_TYPE": ["三季报"], "PARENT_NETPROFIT": [42.0],
         })
 
-        def fake_fetch(code, *, timeout=45.0):
+        def fake_fetch(code, *, timeout=45.0, min_announce_date=None):
             if code == "000001":
-                return financial.normalize_frame(df, code)
+                return financial.normalize_frame(df, code, min_announce_date=min_announce_date)
             raise RuntimeError("HTTP 502 数据源不可用")
 
         with patch.object(financial, "fetch_code", side_effect=fake_fetch) as m:

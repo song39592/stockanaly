@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import datetime as dt
 import threading
 
 import pandas as pd
@@ -34,6 +35,20 @@ _EM_COLUMNS = {
 _refresh_lock = threading.Lock()
 
 
+def default_start_date() -> str:
+    """财报窗口起点，与**下载基础数据**（日 K）的起始年份口径一致。
+
+    唯一来源取 `features.download.service.DEFAULT_HISTORY_YEARS` / 界面起始年份，
+    落到 `YYYY-01-01`（与 `launcher/DownloadPage.cs::DlStartDate()` 同形），
+    不在本模块另写一份「几年」常量。
+    """
+    from features.download import service as download_service
+
+    years = int(download_service.DEFAULT_HISTORY_YEARS)
+    year = dt.date.today().year - years
+    return f"{year:04d}-01-01"
+
+
 def em_symbol(code: str) -> str:
     """6 位代码 → 东财带市场前缀代码（SH / SZ / BJ）。"""
     code = str(code).strip().zfill(6)
@@ -44,8 +59,14 @@ def em_symbol(code: str) -> str:
     return "BJ" + code
 
 
-def normalize_frame(df: pd.DataFrame, code: str) -> list[dict]:
-    """东财利润表 DataFrame → 落盘行列表（只做字段规范化，不做 PIT 过滤）。"""
+def normalize_frame(df: pd.DataFrame, code: str, *,
+                    min_announce_date: str | None = None) -> list[dict]:
+    """东财利润表 DataFrame → 落盘行列表（字段规范化 + 与日 K 对齐的窗口裁剪）。
+
+    `min_announce_date`：只保留**公告日在该日起**的报告（按公告日而非报告期末裁，
+    这样年初能拿到上一年年报 / 当年一季报，不会在日 K 起点出现财报空窗）。
+    PIT 可用性判断仍由 `core/financial_pit.py` 在回测时做，这里不提前过滤未来公告。
+    """
     if df is None or getattr(df, "empty", True):
         raise ValueError("数据源返回空表")
     cols = set(df.columns)
@@ -69,6 +90,8 @@ def normalize_frame(df: pd.DataFrame, code: str) -> list[dict]:
         announce = str(nd.iloc[i])
         if not period or not announce:
             continue
+        if min_announce_date and announce < min_announce_date:
+            continue
         row = {
             "code": code,
             "report_period": period,
@@ -78,17 +101,18 @@ def normalize_frame(df: pd.DataFrame, code: str) -> list[dict]:
         for em_col, field in _EM_COLUMNS.items():
             row[field] = df[em_col].iloc[i] if em_col in cols else None
         out.append(row)
-    if not out:
+    if not out and not min_announce_date:
         raise ValueError("数据源没有可用的报告期/公告日行")
     return out
 
 
-def fetch_code(code: str, *, timeout: float = FETCH_TIMEOUT) -> list[dict]:
+def fetch_code(code: str, *, timeout: float = FETCH_TIMEOUT,
+               min_announce_date: str | None = None) -> list[dict]:
     """单票抓取 + 规范化；异常原样上抛（含根因），绝不在这一层吞掉。"""
     code = str(code).strip().zfill(6)
     df = ms._ak(ms.ak.stock_profit_sheet_by_report_em, symbol=em_symbol(code),
                 timeout=timeout, raise_on_error=True)
-    return normalize_frame(df, code)
+    return normalize_frame(df, code, min_announce_date=min_announce_date)
 
 
 def status() -> dict:
@@ -106,14 +130,17 @@ def refreshing() -> bool:
 
 def refresh_financial_reports(codes: list[str] | None = None, *, force: bool = False,
                               workers: int = DEFAULT_WORKERS, limit: int | None = None,
-                              timeout: float = FETCH_TIMEOUT) -> dict:
+                              timeout: float = FETCH_TIMEOUT,
+                              start_date: str | None = None) -> dict:
     """显式全量 / 指定代码刷新。
 
     - `codes=None` → 本地 `stock_meta` 的全部 A 股代码（零网络取清单）；
     - `force=False` → 跳过已成功落盘的票，支持长耗时任务**断点续跑**；
+    - `start_date` → 只落公告日 ≥ 该日的报告（默认与日 K 起始年份一致）；
     - 每票独立捕获异常并写 `financial_sync_state`，其余票照常入库；
     - `ok=False` 表示有失败票，响应 `errors` 保留具体根因（最多展示 30 条）。
     """
+    begin = str(start_date or default_start_date())[:10]
     with _refresh_lock:
         if codes is None:
             all_codes = price_store.all_stock_codes()
@@ -131,7 +158,7 @@ def refresh_financial_reports(codes: list[str] | None = None, *, force: bool = F
 
         def _one(code: str) -> tuple[str, int | None, str]:
             try:
-                rows = fetch_code(code, timeout=timeout)
+                rows = fetch_code(code, timeout=timeout, min_announce_date=begin)
                 return code, store.upsert_reports(code, rows), ""
             except Exception as exc:               # noqa: BLE001 - 逐票留根因
                 err = f"{type(exc).__name__}: {exc}"
@@ -157,5 +184,6 @@ def refresh_financial_reports(codes: list[str] | None = None, *, force: bool = F
         }
 
 
-__all__ = ["FETCH_TIMEOUT", "DEFAULT_WORKERS", "em_symbol", "normalize_frame",
-           "fetch_code", "status", "refresh_financial_reports"]
+__all__ = ["FETCH_TIMEOUT", "DEFAULT_WORKERS", "default_start_date", "em_symbol",
+           "normalize_frame", "fetch_code", "status", "refreshing",
+           "refresh_financial_reports"]
