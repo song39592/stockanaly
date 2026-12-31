@@ -272,7 +272,7 @@ ST 区间表这次取到没有、区间端点、判定基准日、实际剔了�
 校验内容（`registry._validate_module`）：
 1. 文件可被导入（异常被捕获并记录，不拖垮整个包）；
 2. 恰好用 `@strategy` 注册 1 个策略，且 `id == 文件名(去 .py)`；
-3. 元数据完整：`name`/`category`/`outputs` 非空，`inputs` 为 str 列表，`params` 为 `ParamSpec` 列表（`type ∈ {int,float,choice}`）；`requires_pool` 为 bool；
+3. 元数据完整：`name`/`category`/`outputs` 非空，`inputs` 为 str 列表，`params` 为 `ParamSpec` 列表（`type ∈ {int,float,choice}`）；`requires_pool` 为 bool，`requires_data` 为 `DATA_TIERS` 子集；
 4. 函数签名：首参必须为 `ctx`，其余参数名与 `ParamSpec` 一一对应；
 5. **冒烟测试**：用假数据替换 `data.load_bars` 跑一次策略，确认其返回可标准化为「带 `code` 的 `Signal`」；
    🆕 假 `codes` 必须给 **3~5 只**（单只时 `Σweight` 恒 ≤ 1，测不出超额，第 6 项形同虚设）；
@@ -298,6 +298,7 @@ from .core import data
     inputs=["close"],                            # 本策略实际会去拉的字段
     outputs="目标权重向量 + 因子值(meta)",
     requires_pool=False,                         # 依赖股票池历史时置 True（编排层据此预检）
+    requires_data=(),                            # 按需预检档位：pool/shareholders/financial
     params=[
         ParamSpec("fast", "int", 12, min=2, max=60, label="快线 EMA"),
         ParamSpec("top_n", "int", 20, min=1, max=200, label="持仓数量"),
@@ -414,6 +415,31 @@ class Signal:
   - 因此每个调仓日必须输出**完整目标组合**，这样幂等、可重放、任一天可直接读出完整持仓。
 - 🆕 **保护：持仓骤降告警。** 某调仓日非零持仓数较上一调仓日下降超过 `position_drop_warn`
   （默认 50%）时记 WARNING。漏发一条信号 = 静默清仓，这个守卫能把 bug 从"结果诡异"变成"可定位告警"。
+
+## 🆕 按策略声明的数据预检（`core/data_requirements.py`）
+
+唯一实现是 `require_data(strategy_id, codes, start, end)`，`run_backtest` 与
+`run_recommend` 共用；原 `_require_pool` 收敛为其中 `pool` 一档的兼容入口。
+
+| 档位 | 本地落点 | 判据 | PIT |
+|---|---|---|---|
+| `bars` | `bars/bars_YYYY.db` | `universe.filter_available` + `backtest._prepare` | ✅ |
+| `pool` | `stock_history.db::pool_members` | 与区间相交且覆盖结束日 | ✅ |
+| `shareholders` | `factors.db::share_capital` + `lockup_cache` | 目标代码两表同时覆盖率 ≥ 80% | ❌ 当期快照 |
+| `financial` | `state/financial_reports.db` | 库可用 + `announce_date < end` 覆盖率 ≥ 80% | ✅ |
+
+- `@strategy(..., requires_data=("financial",))` 声明所需档位；`requires_pool=True`
+  自动并入 `pool`。现有 33 套策略均无声明 → 不检查财报/股东表，照常运行。
+- 任一档不达标 → 抛 `DataRequirementUnavailable`（`RuntimeError` 子类，
+  经 `apiutil.guard` 转 HTTP 400 + 统一错误体），文案含具体覆盖率与可执行下一步
+  （财报 `POST /api/system/financial/refresh`、锁仓 `kind=lockup` 等）。
+  **禁止静默降级成空表 / 0 笔信号**。
+- 逐档状态写进报告 `scope.data_requirements`（含 `coverage` / `pit` / `detail`），
+  与 `scope.exclusion` 同级自证本次跑在什么数据上；`GET /api/strategies` 也返回
+  `requires_data` 供前端展示。
+- ⚠️ `shareholders` 两表都是**当期快照**（股本取最新 `as_of`、锁仓取最新报告期），
+  且 `lockup_cache` 的 `r=0` 兜底行与真实零锁仓无法区分 → 声明该档位的策略
+  必须在描述中声明前视偏差，结论仅观察级。要严格 PIT 需另建逐季快照表。
 
 ## 统计口径（`stats.py`）
 

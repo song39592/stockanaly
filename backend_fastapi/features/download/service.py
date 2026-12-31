@@ -15,7 +15,9 @@
   * `lockup` —— 只补锁仓系数（十大流通股东 → r / L），按报告期过滤队列，
     已是最新报告期的股票根本不排进来；
   * `indices` —— 基准指数日 K（独立表 `index_bars`），清单取 `core/indices.py`，
-    取数走 `price_service.sync_index`，与个股共用队列 / 限速 / 断点续传。
+    取数走 `price_service.sync_index`，与个股共用队列 / 限速 / 断点续传；
+  * `financial` —— PIT 财报（利润表 + 首次公告日），清单取 `stock_meta`，
+    已成功的跳过、失败的可重试，与个股共用队列 / 限速 / 主进度条。
 """
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ from functools import wraps
 from typing import Any
 
 from core import db
+from core import financial_store
 from core import indices as index_catalog
 from features.download import store as download_store
 from features.history import store as history_store
@@ -65,6 +68,7 @@ MODE_INCREMENTAL = "incremental"    # 增量：只补最新数据（日常更新
 
 KIND_BARS = "bars"                  # 任务类型：日 K（默认）
 KIND_LOCKUP = "lockup"              # 任务类型：只补锁仓系数（十大流通股东 → r / L）
+KIND_FINANCIAL = "financial"        # 任务类型：只刷 PIT 财报（利润表 + NOTICE_DATE）
 KIND_INDICES = "indices"            # 任务类型：基准指数日 K（独立表 index_bars）
 
 SOURCE_ONLINE = "online"            # 数据来源：在线 akshare（限速、能拿全历史）
@@ -90,6 +94,8 @@ IDLE_CONCURRENCY = 8           # 每日自动/闲时任务并发默认值（上�
 MAX_IDLE_CONCURRENCY = 12      # 后台任务并发上限：原为 2，是每日更新提不上去的硬闸门
 IDLE_RATE_LIMIT = 8.0          # 后台任务限速（与手动同档；4.0 时 5596 只需 91 分钟）
 LOCKUP_RATE_LIMIT = 3.0        # 锁仓系数走东财「十大流通股东」接口，限流更严，保持低档
+FINANCIAL_CONCURRENCY = 4      # 财报走东财利润表接口：单票 9.7~30.5s，4 线程是实测档位
+FINANCIAL_RATE_LIMIT = 4.0     # 与 4 线程匹配，避免把慢接口再压到限流
 WEEKLY_OVERLAP_DAYS = 10       # 周度修订回收重拉的窗口（≈上周 5 个交易日 + 缓冲）；每日纯增量不再回拉重叠
 
 ORIGIN_MANUAL = "manual"       # 任务来源：手动 / 每日自动更新 / 后台闲时
@@ -314,6 +320,18 @@ def _lockup_pending(codes: list[str] | None = None) -> list[str]:
     periods = price_store.lockup_period_map()
     return [code for code in wanted
             if str(periods.get(code) or "") < expected]
+
+
+def _financial_pending(force: bool = False) -> list[str]:
+    """需要刷 PIT 财报的代码：**本地 stock_meta 清单**减去已成功落盘的票。
+
+    失败票（`financial_sync_state.status='failed'`）不在 `synced_codes()` 里，
+    因此建任务时自动排进队列重试；已成功的自动跳过（断点续跑口径与
+    `features.system.financial.refresh_financial_reports` 一致）。
+    """
+    all_codes = price_store.all_stock_codes()
+    done = set() if force else financial_store.synced_codes()
+    return [code for code in all_codes if code not in done]
 
 
 _lockup_state_cache: dict[str, Any] = {}
@@ -651,6 +669,43 @@ def _download_lockup(task_id: str, runtime: _Runtime, item: dict[str, Any]) -> N
     download_store.finish_code(task_id, seq, ok=True)
 
 
+def _download_financial(task_id: str, runtime: _Runtime, item: dict[str, Any]) -> None:
+    """PIT 财报刷新：不打日 K，只把利润表 + 首次公告日写进 `financial_reports.db`。
+
+    与日 K / 锁仓共用同一套队列、限速、暂停续传、失败退避和主进度条，
+    取数与落盘仍复用 `features.system.financial` / `core.financial_store`
+    （唯一口径，不在这里另写一份日期或字段规范化）。
+    """
+    from features.system import financial as financial_service
+
+    code = item["code"]
+    seq = item["seq"]
+    try:
+        if runtime.stop.is_set():
+            return
+        runtime.limiter.acquire()
+        rows = financial_service.fetch_code(code, timeout=financial_service.FETCH_TIMEOUT)
+        financial_store.upsert_reports(code, rows)
+    except Exception as exc:                      # noqa: BLE001 - 单只失败不影响整个任务
+        if runtime.stop.is_set():
+            return
+        message = f"{type(exc).__name__}: {exc}"
+        financial_store.mark_failed(code, message)
+        retries = int(item.get("retries") or 0)
+        if retries < MAX_RETRIES:
+            backoff = RETRY_BACKOFF_SECONDS[min(retries, len(RETRY_BACKOFF_SECONDS) - 1)]
+            download_store.requeue_code(task_id, seq, f"{message}（{backoff}s 后重试）")
+            time.sleep(backoff)
+            return
+        runtime.note_fail()
+        download_store.finish_code(task_id, seq, ok=False, error=message)
+        download_store.record_error(task_id, code, message)
+        return
+
+    runtime.note_ok()
+    download_store.finish_code(task_id, seq, ok=True)
+
+
 def _download_index(task_id: str, runtime: _Runtime, item: dict[str, Any]) -> None:
     """基准指数日 K：复用队列 / 限速 / 暂停续传 / 失败退避，取数走 `sync_index`。
 
@@ -702,7 +757,8 @@ def _download_one(task_id: str, runtime: _Runtime, item: dict[str, Any]) -> None
       完整历史 · 更早阶段：起始日 → 分界点
       增量模式：交给 `sync_bars` 按库里最新日期 -14 天重叠，只补最新数据
 
-    `kind=lockup` 只补锁仓系数、`kind=indices` 同步基准指数，都不走下面的个股时间窗。
+    `kind=lockup` 只补锁仓系数、`kind=financial` 只刷 PIT 财报、
+    `kind=indices` 同步基准指数，都不走下面的个股时间窗。
     """
     code = item["code"]
     seq = item["seq"]
@@ -711,6 +767,9 @@ def _download_one(task_id: str, runtime: _Runtime, item: dict[str, Any]) -> None
     kind = options.get("kind") or KIND_BARS
     if kind == KIND_LOCKUP:
         _download_lockup(task_id, runtime, item)
+        return
+    if kind == KIND_FINANCIAL:
+        _download_financial(task_id, runtime, item)
         return
     if kind == KIND_INDICES:
         _download_index(task_id, runtime, item)
@@ -954,6 +1013,8 @@ def _run(task_id: str, concurrency: int) -> None:
                 download_store.set_setting("weekly_refresh_last_iso", _iso_week())
             elif opts.get("kind") == KIND_LOCKUP:
                 download_store.set_setting("lockup_last_run", dt.date.today().isoformat())
+            elif opts.get("kind") == KIND_FINANCIAL:
+                download_store.set_setting("financial_last_run", dt.date.today().isoformat())
             else:
                 download_store.set_setting("auto_last_run", dt.date.today().isoformat())
                 # 同时记下这一轮补到的**目标末日**（span_end）。盘中（<15:00）跑的那一轮
@@ -1306,9 +1367,9 @@ def _options_for(mode: str, *, source: str = SOURCE_ONLINE, start_date: str | No
     if mode == MODE_FULL:
         begin = _option_date({"start_date": start_date}, "start_date") or _default_start_date()
     split = _split_date()
-    # 锁仓补采没有时间窗概念（股东数据按季披露）；指数由 sync_index 自己判增量，
-    # 两者都固定跑一轮。
-    if kind in (KIND_LOCKUP, KIND_INDICES):
+    # 锁仓补采没有时间窗概念（股东数据按季披露）；财报按报告期取整张利润表；
+    # 指数由 sync_index 自己判增量 —— 三者都固定跑一轮。
+    if kind in (KIND_LOCKUP, KIND_FINANCIAL, KIND_INDICES):
         phases = 1
     elif source == SOURCE_TDX:
         # 本地通达信只跑一轮：本机有几年的日线就同步几年，不再联网补更早的历史
@@ -2002,9 +2063,10 @@ def universe_view(scope: str = "all", mode: str = MODE_FULL,
 def start_task(*, scope: str = "all", source: str = SOURCE_ONLINE,
                mode: str = MODE_FULL, start_date: str | None = None,
                concurrency: int = DEFAULT_CONCURRENCY,
-               rate_limit: float = DEFAULT_RATE_LIMIT, with_reference: bool = True,
+               rate_limit: float = DEFAULT_RATE_LIMIT,                with_reference: bool = True,
                force_reference: bool = False,
-               kind: str = KIND_BARS) -> str:
+               kind: str = KIND_BARS,
+               force: bool = False) -> str:
     """启动一个遍历下载任务，返回 task_id。
 
     mode=full（默认）走「先近后远」两轮：全市场先补齐最近 `RECENT_YEARS` 年，
@@ -2019,6 +2081,10 @@ def start_task(*, scope: str = "all", source: str = SOURCE_ONLINE,
 
     kind=indices 时**只同步基准指数**（独立表 `index_bars`，不进个股池）：
     清单取 `core/indices.py`，首次拉全历史、之后按库内最新日增量补。
+
+    kind=financial 时**只刷 PIT 财报**（利润表 + NOTICE_DATE，落独立库
+    `financial_reports.db`）：清单取本地 `stock_meta`，已成功的跳过、失败的
+    自动重试；与日 K / 锁仓共用下载队列和主进度条。
     """
     if _has_alive_task():
         raise RuntimeError("已有任务正在运行或暂停中，请继续该任务，或取消并等待收尾后再新建")
@@ -2026,7 +2092,7 @@ def start_task(*, scope: str = "all", source: str = SOURCE_ONLINE,
         raise ValueError(f"未知的下载模式：{mode}")
     if source not in (SOURCE_ONLINE, SOURCE_TDX):
         raise ValueError(f"未知的数据来源：{source}")
-    if kind not in (KIND_BARS, KIND_LOCKUP, KIND_INDICES):
+    if kind not in (KIND_BARS, KIND_LOCKUP, KIND_FINANCIAL, KIND_INDICES):
         raise ValueError(f"未知的任务类型：{kind}")
 
     if kind == KIND_LOCKUP:
@@ -2036,6 +2102,13 @@ def start_task(*, scope: str = "all", source: str = SOURCE_ONLINE,
             scope=scope, concurrency=concurrency,
             rate_limit=min(float(rate_limit or DEFAULT_RATE_LIMIT), LOCKUP_RATE_LIMIT),
             force_reference=force_reference)
+
+    if kind == KIND_FINANCIAL:
+        return _start_financial_task(
+            concurrency=min(_clamp_int(concurrency, FINANCIAL_CONCURRENCY, 1, MAX_CONCURRENCY),
+                            FINANCIAL_CONCURRENCY),
+            rate_limit=min(float(rate_limit or DEFAULT_RATE_LIMIT), FINANCIAL_RATE_LIMIT),
+            force=force)
 
     if kind == KIND_INDICES:
         return _start_index_task(concurrency=concurrency, rate_limit=rate_limit)
@@ -2077,6 +2150,29 @@ def _start_lockup_task(*, scope: str, concurrency: int,
                            force_reference=force_reference, kind=KIND_LOCKUP)
     task_id = "lk-" + uuid.uuid4().hex
     download_store.create_task(task_id, scope, options, pending, 1, origin=ORIGIN_MANUAL)
+    _spawn(task_id, options)
+    return task_id
+
+
+def _start_financial_task(*, concurrency: int, rate_limit: float, force: bool) -> str:
+    """建一个「只刷 PIT 财报」的任务（`fn-` 前缀，便于在任务列表里认出来）。
+
+    旧版同步刷新接口 `/api/system/financial/refresh` 若仍在跑，先拒绝建任务，
+    避免两套线程并发写同一张财报库。
+    """
+    from features.system import financial as financial_service
+
+    if financial_service.refreshing():
+        raise RuntimeError("已有财报刷新正在运行，请等它结束后再启动财报下载任务")
+    pending = _financial_pending(force=force)
+    if not pending:
+        raise RuntimeError("财报库已覆盖全部在市股票，无需刷新（如需强制重拉请勾选 force）")
+    options = _options_for(MODE_INCREMENTAL, concurrency=concurrency,
+                           rate_limit=rate_limit, with_reference=False,
+                           kind=KIND_FINANCIAL)
+    options["force_financial"] = bool(force)
+    task_id = "fn-" + uuid.uuid4().hex
+    download_store.create_task(task_id, "financial", options, pending, 1, origin=ORIGIN_MANUAL)
     _spawn(task_id, options)
     return task_id
 
@@ -2205,6 +2301,8 @@ def _requested_span(task: dict[str, Any]) -> tuple[str | None, str | None]:
     kind = str(options.get("kind") or KIND_BARS)
     if kind == KIND_LOCKUP:
         return None, None                   # 锁仓补采没有时间窗，看报告期
+    if kind == KIND_FINANCIAL:
+        return None, None                   # 财报按报告期取整张利润表，没有请求时间窗
     if kind == KIND_INDICES:
         return None, None                   # 指数由 sync_index 判增量，没有统一时间窗
     if str(options.get("mode") or MODE_FULL) != MODE_FULL:

@@ -19,6 +19,7 @@ namespace StockPool
     {
         private const string DlApi = "http://127.0.0.1:8000/api/history/download";
         private const string HistApi = "http://127.0.0.1:8000/api/history";
+        private const string SysApi = "http://127.0.0.1:8000/api/system";
 
         private int _dlTabIndex = -1;
         private ComboBox _dlYear;         // 起始年份（只精确到年，统一按该年 1 月 1 日）
@@ -35,7 +36,11 @@ namespace StockPool
         private Label _dlAutoNote;
         private GroupBox _dlLockupGroup;         // 锁仓系数区块（有日K数据才显示）
         private Label _dlLockupNote;
-        private Button _dlLockupBtn;        private bool _dlSettingsLoading;          // 程序回填控件值时抑制保存事件
+        private Button _dlLockupBtn;
+        private GroupBox _dlFinancialGroup;      // PIT 财报区块（只读状态 + 显式刷新）
+        private Label _dlFinancialNote;
+        private Button _dlFinancialBtn;
+        private bool _dlSettingsLoading;          // 程序回填控件值时抑制保存事件
         private GroupBox _dlIndexGroup;          // 基准指数区块（回测基准对比用，独立表 index_bars）
         private Label _dlIndexNote;
         private Button _dlIndexBtn;
@@ -49,7 +54,7 @@ namespace StockPool
         private string _dlTaskId = "";
         private string _dlLastStatus = "";
         private int _dlRound;                 // 本轮请求编号：上一轮的慢回调不再覆盖本轮
-        private int _dlHintRound, _dlSettingsRound, _dlLockupRound;
+        private int _dlHintRound, _dlSettingsRound, _dlLockupRound, _dlFinancialRound;
         private bool _dlSavingSettings, _dlRefreshing, _dlCommandBusy;
 
         /// <summary>历史数据下载：① 范围与参数 → ② 控制与进度。</summary>
@@ -203,6 +208,23 @@ namespace StockPool
                 + "不会重复请求。勾选「每天自动更新数据」后，新季报出齐会自动补采。"))));
             _dlLockupGroup = g3;
             AddRow(stack, g3);
+
+            // ---- ③b PIT 财报（利润表 + 首次公告日；与锁仓卡同样只看覆盖状态）----
+            // 卡片只显示本地落盘覆盖情况；点刷新走同一个下载任务队列和主进度条。
+            TableLayoutPanel b3f;
+            var g3f = Group("PIT 财报数据（利润表 · 公告日对齐）", out b3f);
+            _dlFinancialNote = Mute(Lbl("正在检测财报覆盖…"));
+            _dlFinancialNote.AutoSize = false;
+            _dlFinancialNote.Width = 700;
+            _dlFinancialNote.Height = 46;
+            AddRow(b3f, Row(_dlFinancialNote));
+            _dlFinancialBtn = MiniBtn("刷新财报数据", delegate { DlStartFinancial(); }, 150);
+            AddRow(b3f, Row(_dlFinancialBtn));
+            AddRow(b3f, Row(Mute(Lbl("不随「开始下载」自动拉取：点本按钮在主进度条上拉取其余在市股票的"
+                + "利润表与公告日期（约 5900 只、4 线程，需数小时），可暂停/继续/重试失败项；"
+                + "已成功的自动跳过。声明 financial 的策略在缺档时会中止。"))));
+            _dlFinancialGroup = g3f;
+            AddRow(stack, g3f);
 
             // ---- ④ 基准指数（回测基准对比用；独立表 index_bars，不进股票池）----
             TableLayoutPanel b3i;
@@ -473,6 +495,7 @@ namespace StockPool
             DlUpdateHint();
             DlLoadAutoState(false);
             DlLoadLockupState(false);
+            DlLoadFinancialState(false);
             DlLoadIndexState();
             DlRefreshTdx();
             DlPickLatestTask();
@@ -571,6 +594,101 @@ namespace StockPool
                 {
                     _dlCommandBusy = false;
                     if (_dlLockupBtn != null) _dlLockupBtn.Enabled = true;
+                    DlRenderTask(root);
+                });
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        // ------------------------------------------------- PIT 财报（覆盖状态 + 显式刷新）
+
+        /// <summary>拉一次 /api/system/financial/status（只读本地库，零联网）。</summary>
+        private void DlLoadFinancialState(bool refresh)
+        {
+            if (_dlFinancialNote == null) return;
+            int round = ++_dlFinancialRound;
+            var th = new Thread(delegate()
+            {
+                string resp;
+                if (!Probe(SysApi + "/financial/status", 10000, out resp)) return;
+                try
+                {
+                    var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(resp);
+                    Ui(delegate { if (round == _dlFinancialRound) DlRenderFinancial(root); });
+                }
+                catch { }
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        private void DlRenderFinancial(Dictionary<string, object> root)
+        {
+            if (_dlFinancialNote == null || _dlFinancialBtn == null) return;
+            int rows = J.Int(J.GetFrom(root, "rows"));
+            int codes = J.Int(J.GetFrom(root, "codes"));
+            int synced = J.Int(J.GetFrom(root, "synced_codes"));
+            int failed = J.Int(J.GetFrom(root, "failed_codes"));
+            int errCodes = J.Int(J.GetFrom(root, "error_codes"));
+            string updated = Convert.ToString(J.GetFrom(root, "last_fetched_at") ?? "");
+            string when = updated.Length >= 16 ? updated.Substring(0, 16).Replace('T', ' ') : updated;
+            if (rows == 0)
+            {
+                _dlFinancialNote.Text = "财报库为空：点「刷新财报数据」显式拉取利润表与公告日期；"
+                    + "声明 financial 的策略在数据补齐前会中止。";
+                return;
+            }
+            int total = J.Int(J.GetFrom(root, "total_codes"));
+            _dlFinancialNote.Text = string.Format(
+                "已落盘 {0} 行 / {1} 只（已成功 {2}/{3} 只、失败 {4} 只、有错误记录 {5} 只）{6}",
+                rows, codes, synced, total > 0 ? total : synced, failed, errCodes,
+                when.Length > 0 ? "　上次更新 " + when : "");
+        }
+
+        /// <summary>刷新 PIT 财报：走同一个 /start，只是 kind=financial（进度显示在主进度条上）。</summary>
+        private void DlStartFinancial()
+        {
+            if (_dlCommandBusy) return;
+            if (_dlLastStatus == "running" || _dlLastStatus == "queued")
+            {
+                Msg("已有任务正在运行，请先暂停或等它结束");
+                return;
+            }
+            var body = new Dictionary<string, object>();
+            body["scope"] = "all";
+            body["kind"] = "financial";
+            body["mode"] = "incremental";
+            body["concurrency"] = 4;
+            body["rate_limit"] = 4.0;
+            body["with_reference"] = false;
+            string json = new JavaScriptSerializer().Serialize(body);
+
+            if (_dlFinancialBtn != null) _dlFinancialBtn.Enabled = false;
+            _dlCommandBusy = true;
+            ++_dlRound;
+            _dlStatus.Text = "状态：正在启动 PIT 财报刷新…";
+            var th = new Thread(delegate()
+            {
+                string resp;
+                // 清单取本地 stock_meta，不联网取代码表，启动很快
+                if (!PostJson(DlApi + "/start", json, 60000, out resp))
+                {
+                    var err = JsonValue(resp, "detail");
+                    if (string.IsNullOrEmpty(err)) err = resp;
+                    Ui(delegate
+                    {
+                        _dlCommandBusy = false;
+                        if (_dlFinancialBtn != null) _dlFinancialBtn.Enabled = true;
+                        Msg("启动失败：" + err);
+                        DlRenderButtons(_dlLastStatus, 0);
+                    });
+                    return;
+                }
+                var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(resp);
+                Ui(delegate
+                {
+                    _dlCommandBusy = false;
                     DlRenderTask(root);
                 });
             });
@@ -1178,6 +1296,13 @@ namespace StockPool
                     ? "本次请求：锁仓系数补采（按报告期过滤，已是最新的股票不入队）"
                     : "";
             }
+            else if (kind == "financial")
+            {
+                // 财报按报告期取整张利润表，没有统一时间窗
+                _dlRange.Text = (status == "running" || status == "queued" || status == "paused")
+                    ? "本次请求：PIT 财报刷新（按利润表与首次公告日对齐，已成功的股票不入队）"
+                    : "";
+            }
             else if (kind == "indices")
             {
                 // 指数由 sync_index 自己判增量，没有统一时间窗
@@ -1210,6 +1335,7 @@ namespace StockPool
                 DlLoadAutoState(true);
                 // 锁仓系数补采跑完时，覆盖情况要立刻刷新（否则卡片还显示旧的「待补采」）
                 if (kind == "lockup") DlLoadLockupState(true);
+                if (kind == "financial") DlLoadFinancialState(true);
                 if (kind == "indices") DlLoadIndexState();
                 // 个股下载跑完后自动把基准指数一起更新 —— 这才是「下载时列表一起下载」。
                 // 用任务 id 去重：轮询会反复进入这里，不能每次都起一个指数任务。
@@ -1235,6 +1361,7 @@ namespace StockPool
             _dlBtnCancel.Enabled = active || status == "paused";
             if (_dlTdxBtn != null) _dlTdxBtn.Enabled = !active && status != "paused";
             if (_dlLockupBtn != null) _dlLockupBtn.Enabled = !active && status != "paused";
+            if (_dlFinancialBtn != null) _dlFinancialBtn.Enabled = !active && status != "paused";
             if (_dlIndexBtn != null) _dlIndexBtn.Enabled = !active && status != "paused";
             if (string.IsNullOrEmpty(status) && failed == 0) _dlBtnStart.Enabled = true;
             if (_dlCommandBusy)
@@ -1242,6 +1369,7 @@ namespace StockPool
                 _dlBtnStart.Enabled = _dlBtnToggle.Enabled = _dlBtnRetry.Enabled = _dlBtnCancel.Enabled = false;
                 if (_dlTdxBtn != null) _dlTdxBtn.Enabled = false;
                 if (_dlLockupBtn != null) _dlLockupBtn.Enabled = false;
+                if (_dlFinancialBtn != null) _dlFinancialBtn.Enabled = false;
                 if (_dlIndexBtn != null) _dlIndexBtn.Enabled = false;
             }
         }
@@ -1261,6 +1389,18 @@ namespace StockPool
                     case "paused": return "已暂停（补采锁仓系数）";
                     case "completed": return "锁仓系数补采完成";
                     case "cancelled": return "已取消（补采锁仓系数）";
+                    default: return string.IsNullOrEmpty(status) ? "未开始" : status;
+                }
+            }
+            if (kind == "financial")
+            {
+                switch (status)
+                {
+                    case "queued": return "排队中（PIT 财报刷新）";
+                    case "running": return "刷新 PIT 财报中（联网取利润表与公告日）";
+                    case "paused": return "已暂停（PIT 财报）";
+                    case "completed": return "PIT 财报刷新完成";
+                    case "cancelled": return "已取消（PIT 财报）";
                     default: return string.IsNullOrEmpty(status) ? "未开始" : status;
                 }
             }

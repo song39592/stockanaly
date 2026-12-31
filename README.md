@@ -100,7 +100,7 @@ stockanaly/                        # 项目根目录
 │   └── shared/                    #   共享 js（analysis-engine.js / theme.js）
 ├── backend_fastapi/               # FastAPI 后端
 │   ├── main.py                    #   应用入口：单实例锁 → 迁移/建表 → 容错挂载路由 → /health
-│   ├── core/                      #   23 个基础设施模块（依赖图底部）
+│   ├── core/                      #   26 个基础设施模块（依赖图底部）
 │   ├── features/                  #   7 个业务子包：chip/download/history/market/mentor/stock/system
 │   ├── indicators/                #   技术指标插件包（@indicator 自动注册）
 │   ├── strategies/                #   策略回测插件包（@strategy）

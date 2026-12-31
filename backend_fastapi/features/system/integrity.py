@@ -41,6 +41,7 @@ TOLERANCE_SECONDS = 300
 EXPECTED = {
     "stock_history.db": ("pool_snapshots", "pool_members", "stock_events", "sync_jobs"),
     "factors.db": ("adjust_factors", "dividends"),
+    "financial_reports.db": ("financial_reports", "financial_sync_state"),
 }
 
 
@@ -144,6 +145,7 @@ def _all_targets() -> list[tuple[str, Path, tuple[str, ...]]]:
     targets: list[tuple[str, Path, tuple[str, ...]]] = [
         ("股票池与消息库", db.DB_PATH, EXPECTED["stock_history.db"]),
         ("复权因子与除权库", db.FACTORS_DB, EXPECTED["factors.db"]),
+        ("PIT 财报库", db.FINANCIAL_DB, EXPECTED["financial_reports.db"]),
     ]
     if db.BARS_DIR.exists():
         for shard in sorted(db.BARS_DIR.glob("bars_*.db")):

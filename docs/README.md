@@ -8,6 +8,7 @@
 |---|---|---|
 | `requirement.md` | 需求与功能规格（产品能做什么） | 现行 |
 | `database.md` | 表结构（库 / 表 / 列语义） | 现行 |
+| `financial-pit-proposal.md` | **PIT 财报落盘管线方案与实现**（2026-12-29，`feat/financial-pit`；16 只数据源探针确认 `NOTICE_DATE` 可用、公告滞后 25~87 天；`core/financial_pit.py` 纯函数口径 + `core/financial_store.py` 落盘 + `features/system/financial.py` 显式刷新 + `/api/system/financial/*`；3 只真实数据冒烟无前视；策略端 `requires_data` 按需分档预检 bars/pool/shareholders/financial 并落 `scope.data_requirements`；仅数据底座、尚无财报策略） | 现行 |
 | `backtest-credibility.md` | 回测可信度方法论（怎么判断结果能不能信） | 现行（**方法论有效**；其引用的 JWZZ 具体数字已随归档失效） |
 | `jwzz-cross.md` | **追高方案** `jwzz_cross` 正阈值回测结论（2026-12-10，28 份；无正期望，换池/止盈止损/成本均已测） | 现行（**追高结论文档**；数字只在此处维护） |
 | `jwzz-dip.md` | **抄底方案** `jwzz_cross_all` 负阈值回测分析（2026-12-12，18 份报告 + 9 组换池；三组同参逐位复现；换池 9/9 正；打乱排序不适用；EMA 周期按稳健综合评分选 `cp=10`，不选账面峰值 `cp=4`/默认 `cp=5`） | 现行（**抄底结论文档**；数字只在此处维护） |

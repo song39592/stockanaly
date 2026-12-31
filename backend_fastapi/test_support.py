@@ -27,14 +27,20 @@ def isolate_data_dir(case, base):
     实测：不恢复时约一半概率偶发失败（与业务代码无关的**测试基建**问题）。
     """
     base = Path(base)
-    snapshot = (db.DATA_DIR, db.DB_PATH, db.BARS_DIR, db.FACTORS_DB)
+    from core import financial_store
+
+    snapshot = (db.DATA_DIR, db.DB_PATH, db.BARS_DIR, db.FACTORS_DB,
+                db.FINANCIAL_DB, financial_store.DB_PATH)
     db.DATA_DIR = base
     db.DB_PATH = base / "history.db"
     db.BARS_DIR = base / "bars"
     db.FACTORS_DB = db.BARS_DIR / "factors.db"
+    db.FINANCIAL_DB = db.DATA_DIR / "state" / "financial_reports.db"
+    financial_store.DB_PATH = db.FINANCIAL_DB
 
     def _restore():
-        db.DATA_DIR, db.DB_PATH, db.BARS_DIR, db.FACTORS_DB = snapshot
+        (db.DATA_DIR, db.DB_PATH, db.BARS_DIR, db.FACTORS_DB,
+         db.FINANCIAL_DB, financial_store.DB_PATH) = snapshot
 
     case.addCleanup(_restore)
 

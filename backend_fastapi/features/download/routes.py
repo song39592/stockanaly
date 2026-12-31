@@ -1,7 +1,7 @@
 """历史数据遍历下载的 HTTP 接口。
 
 任务在后端后台跑（worker 池 + 限速），前端只需轮询进度：
-    POST /api/history/download/start            启动任务（bars 日K / lockup 锁仓系数 / indices 基准指数）
+    POST /api/history/download/start            启动任务（bars 日K / lockup 锁仓系数 / financial PIT财报 / indices 基准指数）
     GET  /api/history/download/{id}             进度 + 失败清单
     POST /api/history/download/{id}/pause|resume|cancel|retry-failed
     GET  /api/history/download/lockup/state     锁仓系数落盘状态（状态卡片）
@@ -26,7 +26,7 @@ class StartRequest(BaseModel):
     scope: str = Field(default="all", pattern=r"^(all|pool)$")
     mode: str = Field(default="full", pattern=r"^(full|incremental)$")
     source: str = Field(default="online", pattern=r"^(online|tdx)$")
-    kind: str = Field(default="bars", pattern=r"^(bars|lockup|indices)$")
+    kind: str = Field(default="bars", pattern=r"^(bars|lockup|financial|indices)$")
     start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     # 并发 / 限速：2026-11-09 实测校准（单票 0.91s，8 并发 5.36 只/秒）。
     # 上限从 8 放到 16 —— 后台任务要用 8~12 档，路由层先拒掉的话改了解释器。
@@ -34,6 +34,7 @@ class StartRequest(BaseModel):
     rate_limit: float = Field(default=8.0, gt=0, le=20)
     with_reference: bool = True
     force_reference: bool = False
+    force: bool = False                    # kind=financial：连已成功的票也强制重拉
 
 
 class SettingsRequest(BaseModel):
@@ -65,6 +66,7 @@ def start(req: StartRequest):
 
     `kind=bars`（默认）下载日 K；`kind=lockup` 只补锁仓系数
     （十大流通股东 → r / L，按报告期过滤，已是最新的股票不入队）；
+    `kind=financial` 只刷 PIT 财报（利润表 + NOTICE_DATE，已成功的跳过）；
     `kind=indices` 只同步基准指数（清单取 core/indices.py，落 index_bars）。
     """
     try:
@@ -72,7 +74,7 @@ def start(req: StartRequest):
             scope=req.scope, source=req.source, mode=req.mode, start_date=req.start_date,
             concurrency=req.concurrency, rate_limit=req.rate_limit,
             with_reference=req.with_reference, force_reference=req.force_reference,
-            kind=req.kind,
+            kind=req.kind, force=req.force,
         )
     except Exception as exc:                      # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"任务启动失败：{exc}")

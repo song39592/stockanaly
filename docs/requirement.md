@@ -46,7 +46,7 @@
 | `/api/market` | 盘面五类数据 + AI 分析（含流式） |
 | `/api/mentor` | 大佬策略实验室（资料 / 观点 / Skill / 评估的完整闭环） |
 | `/api/stock` | 个股调研 / 估值 / 报价 / 搜索 / 档案 / 板块 / 扫雷 |
-| `/api/system` | 数据目录、完整性校验、密钥密封、诊断包、行情重建 |
+| `/api/system` | 数据目录、完整性校验、密钥密封、诊断包、行情重建、**PIT 财报显式刷新** |
 
 关键能力：
 
@@ -55,6 +55,14 @@
 - **指数行情**：指数**不是股票** —— 独立表 `index_bars`（独立库 `bars/indices.db`），
   代码带市场前缀（`sh000001` / `sz399001`），无复权概念；
   前端在个股分析页按指数代码进指数模式看 K 线（指标、周期、范围照常）。
+- **PIT 财报**：`state/financial_reports.db` 按 `code + report_period` 落盘报告期与
+  首次公告日 `NOTICE_DATE`；业务路径只读零联网，仅显式刷新出网并断点续跑；
+  对齐口径 `announce_date < day`（`core/financial_pit.py`）；下载页有与锁仓类似的
+  财报状态卡（只读覆盖情况 + 刷新按钮），刷新走 `kind=financial` 下载任务并显示在
+  主进度条上，见 `docs/financial-pit-proposal.md`。
+- **策略端按需数据预检**：策略通过 `requires_data` 声明 `bars`/`pool`/`shareholders`/
+  `financial` 档位，回测/推荐前只检所需档位，缺档中止并给可执行下一步，结果落
+  `scope.data_requirements`；股本与锁仓为当期快照（非 PIT），须在策略描述中声明。
 - **数据可信**：每个库有 `_meta` 签名，日 K 另有按股指纹；发现被改动 → 拒绝返回 →
   自动全量重抓替换。**丢数据可重拉，错误数据不可接受。**
 - **技术指标**：插件化（一个指标一个文件，自动注册），输出与 K 线同序的标准化序列，

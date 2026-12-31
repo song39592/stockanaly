@@ -135,6 +135,10 @@ def _validate_module(mod_name: str, filename: str) -> dict:
             raise ValueError("params 必须是列表")
         if not isinstance(meta.requires_pool, bool):
             raise ValueError("requires_pool 必须是 bool")
+        from .data_requirements import DATA_TIERS
+        if not isinstance(meta.requires_data, tuple) or not all(
+                isinstance(t, str) and t in DATA_TIERS for t in meta.requires_data):
+            raise ValueError(f"requires_data 必须是 {DATA_TIERS} 的子集")
         param_names: set[str] = set()
         for p in meta.params:
             if not isinstance(p, base.ParamSpec):
