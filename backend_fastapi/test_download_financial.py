@@ -72,7 +72,7 @@ class DownloadFinancialTests(unittest.TestCase):
         task_id = service.start_task(kind="financial", concurrency=4, rate_limit=4.0)
         runtime = service._Runtime(download_store.get_task(task_id)["options"])
 
-        def _fetch(code, *, timeout=financial_service.FETCH_TIMEOUT):
+        def _fetch(code, *, timeout=financial_service.FETCH_TIMEOUT, min_announce_date=None):
             if code == "000001":
                 raise RuntimeError("数据源 502")
             return self._rows(code)
@@ -95,6 +95,22 @@ class DownloadFinancialTests(unittest.TestCase):
         self.assertEqual(view["percent"], 100.0)
         self.assertEqual([f["code"] for f in view["failures"]], ["000001"])
         self.assertIn("数据源 502", view["failures"][0]["error"])
+
+    def test_financial_window_follows_bars_start_date(self):
+        task_id = service.start_task(kind="financial", start_date="2020-01-01")
+        task = download_store.get_task(task_id)
+        self.assertEqual(task["options"]["start_date"], "2020-01-01")
+        item = download_store.claim_code(task_id)
+        runtime = service._Runtime(task["options"])
+        seen = {}
+
+        def _fetch(code, *, timeout=financial_service.FETCH_TIMEOUT, min_announce_date=None):
+            seen["min_announce_date"] = min_announce_date
+            return self._rows(code)
+
+        with patch.object(financial_service, "fetch_code", side_effect=_fetch):
+            service._download_one(task_id, runtime, item)
+        self.assertEqual(seen["min_announce_date"], "2020-01-01")
 
     def test_refreshing_guard_blocks_concurrent_write(self):
         with patch.object(financial_service, "refreshing", return_value=True):

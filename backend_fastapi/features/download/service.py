@@ -684,7 +684,10 @@ def _download_financial(task_id: str, runtime: _Runtime, item: dict[str, Any]) -
         if runtime.stop.is_set():
             return
         runtime.limiter.acquire()
-        rows = financial_service.fetch_code(code, timeout=financial_service.FETCH_TIMEOUT)
+        begin = str((runtime.options or {}).get("start_date")
+                    or financial_service.default_start_date())[:10]
+        rows = financial_service.fetch_code(code, timeout=financial_service.FETCH_TIMEOUT,
+                                            min_announce_date=begin)
         financial_store.upsert_reports(code, rows)
     except Exception as exc:                      # noqa: BLE001 - 单只失败不影响整个任务
         if runtime.stop.is_set():
@@ -2108,7 +2111,7 @@ def start_task(*, scope: str = "all", source: str = SOURCE_ONLINE,
             concurrency=min(_clamp_int(concurrency, FINANCIAL_CONCURRENCY, 1, MAX_CONCURRENCY),
                             FINANCIAL_CONCURRENCY),
             rate_limit=min(float(rate_limit or DEFAULT_RATE_LIMIT), FINANCIAL_RATE_LIMIT),
-            force=force)
+            force=force, start_date=start_date)
 
     if kind == KIND_INDICES:
         return _start_index_task(concurrency=concurrency, rate_limit=rate_limit)
@@ -2154,9 +2157,12 @@ def _start_lockup_task(*, scope: str, concurrency: int,
     return task_id
 
 
-def _start_financial_task(*, concurrency: int, rate_limit: float, force: bool) -> str:
+def _start_financial_task(*, concurrency: int, rate_limit: float, force: bool,
+                          start_date: str | None = None) -> str:
     """建一个「只刷 PIT 财报」的任务（`fn-` 前缀，便于在任务列表里认出来）。
 
+    时间窗与日 K 下载一致：`start_date` 由界面「起始年份」传入（缺省取
+    `DEFAULT_HISTORY_YEARS` 年前的 1 月 1 日），只落公告日 ≥ 起始日的报告。
     旧版同步刷新接口 `/api/system/financial/refresh` 若仍在跑，先拒绝建任务，
     避免两套线程并发写同一张财报库。
     """
@@ -2170,6 +2176,10 @@ def _start_financial_task(*, concurrency: int, rate_limit: float, force: bool) -
     options = _options_for(MODE_INCREMENTAL, concurrency=concurrency,
                            rate_limit=rate_limit, with_reference=False,
                            kind=KIND_FINANCIAL)
+    begin = _option_date({"start_date": start_date}, "start_date")
+    options["start_date"] = (begin or dt.date(
+        dt.date.today().year - DEFAULT_HISTORY_YEARS, 1, 1)).isoformat()
+    options["span_note"] = "PIT 财报按公告日窗口（与日 K 起始年份一致）"
     options["force_financial"] = bool(force)
     task_id = "fn-" + uuid.uuid4().hex
     download_store.create_task(task_id, "financial", options, pending, 1, origin=ORIGIN_MANUAL)

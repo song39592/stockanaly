@@ -221,8 +221,9 @@ namespace StockPool
             _dlFinancialBtn = MiniBtn("刷新财报数据", delegate { DlStartFinancial(); }, 150);
             AddRow(b3f, Row(_dlFinancialBtn));
             AddRow(b3f, Row(Mute(Lbl("不随「开始下载」自动拉取：点本按钮在主进度条上拉取其余在市股票的"
-                + "利润表与公告日期（约 5900 只、4 线程，需数小时），可暂停/继续/重试失败项；"
-                + "已成功的自动跳过。声明 financial 的策略在缺档时会中止。"))));
+                + "利润表与公告日期，报告期与日K同一起始年份（只留公告日 ≥ 起始日的报告）；"
+                + "4 线程，可暂停/继续/重试失败项，已成功的自动跳过。"
+                + "声明 financial 的策略在缺档时会中止。"))));
             _dlFinancialGroup = g3f;
             AddRow(stack, g3f);
 
@@ -659,6 +660,7 @@ namespace StockPool
             body["scope"] = "all";
             body["kind"] = "financial";
             body["mode"] = "incremental";
+            body["start_date"] = DlStartDate();   // 与「开始下载」基础数据同一起始年份
             body["concurrency"] = 4;
             body["rate_limit"] = 4.0;
             body["with_reference"] = false;
@@ -1298,9 +1300,13 @@ namespace StockPool
             }
             else if (kind == "financial")
             {
-                // 财报按报告期取整张利润表，没有统一时间窗
+                // 财报窗口与日 K 起始年份一致，按公告日裁剪（含窗口前期末、窗口内公告）
+                var finOptions = J.Map(J.GetFrom(task, "options"));
+                string finBegin = finOptions != null && finOptions.ContainsKey("start_date")
+                    ? Convert.ToString(finOptions["start_date"]) : "";
                 _dlRange.Text = (status == "running" || status == "queued" || status == "paused")
-                    ? "本次请求：PIT 财报刷新（按利润表与首次公告日对齐，已成功的股票不入队）"
+                    ? "本次请求：PIT 财报刷新（公告日 ≥ " + finBegin
+                        + "，与日K起始年份一致；已成功的股票不入队）"
                     : "";
             }
             else if (kind == "indices")
